@@ -143,6 +143,31 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
         // the editor. Centered like the "Path locked" note, with no title
         // or bounding rules - a blank line above and below the two control
         // lines.
+        //
+        // Both lines are dimmed to DarkGray whenever the Password field is
+        // not focused, matching how the locked Path box is greyed for an
+        // existing entry: Length and Charset are only adjustable from the
+        // Password field, so showing them at full strength while the cursor
+        // is in Path or Additional Content implies an affordance that is
+        // not there. Ctrl+g still generates from anywhere, so the values
+        // stay legible rather than hidden.
+        let gen_controls_active = editor.cursor_line == 1;
+        let gen_value_style = if gen_controls_active {
+            Style::default().fg(text).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        let gen_label_style = Style::default().fg(if gen_controls_active {
+            primary
+        } else {
+            Color::DarkGray
+        });
+        let gen_hint_style = Style::default().fg(if gen_controls_active {
+            secondary
+        } else {
+            Color::DarkGray
+        });
+
         let length_label = chord_pair(
             keys::advertised(Action::JumpUp).unwrap_or("Ctrl+\u{2191}"),
             keys::advertised(Action::JumpDown).unwrap_or("Ctrl+\u{2193}"),
@@ -157,20 +182,14 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
         let gen_lines = vec![
             Line::from(""),
             Line::from(vec![
-                Span::styled("Length: ", Style::default().fg(primary)),
-                Span::styled(
-                    editor.gen_length.to_string(),
-                    Style::default().fg(text).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!("    {length_label}:+/-"),
-                    Style::default().fg(secondary),
-                ),
+                Span::styled("Length: ", gen_label_style),
+                Span::styled(editor.gen_length.to_string(), gen_value_style),
+                Span::styled(format!("    {length_label}:+/-"), gen_hint_style),
             ]),
             Line::from(vec![
-                Span::styled("Charset: ", Style::default().fg(primary)),
-                Span::styled(charset_display, Style::default().fg(text)),
-                Span::styled("    Tab:cycle", Style::default().fg(secondary)),
+                Span::styled("Charset: ", gen_label_style),
+                Span::styled(charset_display, gen_value_style),
+                Span::styled("    Tab:cycle", gen_hint_style),
             ]),
             Line::from(""),
         ];
@@ -263,5 +282,101 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
             let cursor_y = cursor_y.min(chunks[content_idx].y + chunks[content_idx].height - 2);
             f.set_cursor(cursor_x, cursor_y);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::EntryEditor;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// Render the editor into a TestBackend and return the buffer, so the
+    /// greyed-out generation controls can be asserted on what the user
+    /// actually sees rather than on the style-building code.
+    fn render_editor(editor: EntryEditor) -> ratatui::buffer::Buffer {
+        let mut app = crate::handlers::app_with_entries(&[]);
+        app.editor = Some(editor);
+        app.mode = crate::models::AppMode::Editor;
+
+        let backend = TestBackend::new(80, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// True when any cell on the row containing `needle` carries `color`.
+    fn row_has_color(buf: &ratatui::buffer::Buffer, needle: &str, color: Color) -> bool {
+        let width = buf.area().width as usize;
+        let flat: String = buf
+            .content()
+            .iter()
+            .map(|cell| cell.symbol.chars().next().unwrap_or(' '))
+            .collect();
+
+        for row_start in (0..flat.chars().count()).step_by(width) {
+            let row: String = flat.chars().skip(row_start).take(width).collect();
+            if row.contains(needle) {
+                return buf
+                    .content()
+                    .iter()
+                    .skip(row_start)
+                    .take(width)
+                    .any(|cell| cell.fg == color);
+            }
+        }
+        false
+    }
+
+    fn editor_with_cursor_on(line: usize) -> EntryEditor {
+        let mut editor = EntryEditor::from_decrypted("work/github", "hunter2\nusername: octocat");
+        editor.cursor_line = line;
+        editor.cursor_col = 0;
+        editor
+    }
+
+    #[test]
+    fn test_gen_controls_dim_when_password_not_focused() {
+        // Cursor in Additional Content: Length/Charset are not adjustable,
+        // so both control rows render entirely DarkGray.
+        let buf = render_editor(editor_with_cursor_on(2));
+        assert!(
+            row_has_color(&buf, "Length:", Color::DarkGray),
+            "Length row must be dimmed when the Password field is not focused"
+        );
+        assert!(
+            row_has_color(&buf, "Charset:", Color::DarkGray),
+            "Charset row must be dimmed when the Password field is not focused"
+        );
+    }
+
+    #[test]
+    fn test_gen_controls_highlighted_when_password_focused() {
+        // Cursor on the Password field: the controls are live, so the
+        // labels carry the accent colour and the rows are not dimmed.
+        let buf = render_editor(editor_with_cursor_on(1));
+        // Take the expected accent from the same path the renderer uses -
+        // the default config's theme, through downgrade() - rather than
+        // hard-coding a hex value or assuming a truecolor terminal.
+        let config = crate::config::Config::default();
+        let primary =
+            crate::ui::glyphs::downgrade(config.parse_color(&config.effective_theme().accent));
+        assert!(
+            row_has_color(&buf, "Length:", primary),
+            "Length label must use the accent colour while the Password field is focused"
+        );
+        assert!(
+            !row_has_color(&buf, "Length:", Color::DarkGray),
+            "Length row must not be dimmed while the Password field is focused"
+        );
+    }
+
+    #[test]
+    fn test_path_box_dimmed_for_existing_entry() {
+        // Regression guard for the behaviour the generation controls now
+        // mirror: a locked Path box is greyed out on an existing entry.
+        let buf = render_editor(editor_with_cursor_on(1));
+        assert!(row_has_color(&buf, "Path", Color::DarkGray));
     }
 }
