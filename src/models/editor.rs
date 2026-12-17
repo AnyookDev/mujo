@@ -127,12 +127,13 @@ impl EntryEditor {
         }
     }
 
-    pub fn get_selected_text(&self) -> Option<String> {
-        if !self.has_selection {
-            return None;
-        }
-
-        let (start_line, start_col, end_line, end_col) = if self.sel_start_line < self.sel_end_line
+    /// Normalised selection endpoints: `(start_line, start_col, end_line,
+    /// end_col)`, with the earlier endpoint first regardless of the
+    /// direction the user selected in. Shared by get_selected_text,
+    /// is_in_selection and delete_selection so all three agree on what the
+    /// selection covers.
+    fn selection_bounds(&self) -> (usize, usize, usize, usize) {
+        if self.sel_start_line < self.sel_end_line
             || (self.sel_start_line == self.sel_end_line && self.sel_start_col <= self.sel_end_col)
         {
             (
@@ -148,7 +149,15 @@ impl EntryEditor {
                 self.sel_start_line,
                 self.sel_start_col,
             )
-        };
+        }
+    }
+
+    pub fn get_selected_text(&self) -> Option<String> {
+        if !self.has_selection {
+            return None;
+        }
+
+        let (start_line, start_col, end_line, end_col) = self.selection_bounds();
 
         let mut result = String::new();
 
@@ -201,26 +210,80 @@ impl EntryEditor {
             return false;
         }
 
-        let (start_line, start_col, end_line, end_col) = if self.sel_start_line < self.sel_end_line
-            || (self.sel_start_line == self.sel_end_line && self.sel_start_col <= self.sel_end_col)
-        {
-            (
-                self.sel_start_line,
-                self.sel_start_col,
-                self.sel_end_line,
-                self.sel_end_col,
-            )
-        } else {
-            (
-                self.sel_end_line,
-                self.sel_end_col,
-                self.sel_start_line,
-                self.sel_start_col,
-            )
-        };
+        let (start_line, start_col, end_line, end_col) = self.selection_bounds();
 
         let pos = (line, col);
         pos >= (start_line, start_col) && pos < (end_line, end_col)
+    }
+
+    /// Delete the selected text and leave the cursor at the start of the
+    /// removed range. Selections live only in Additional Content (editor
+    /// lines 2+; the Path and Password fields are not selectable), so the
+    /// content index is `line - 1` - content line 0 is the password.
+    /// Returns true when a deletion happened, false when there is nothing
+    /// to delete - a collapsed selection, or one the content does not
+    /// cover - leaving the caller to fall back to character-level editing.
+    ///
+    /// Delete and Backspace both route here: pressing either with text
+    /// selected removes that text, which is what every other editor does.
+    ///
+    /// Columns are byte offsets here, as in get_selected_text and the
+    /// character-level edits (insert_char, backspace): the selection is
+    /// clamped and sliced exactly the way get_selected_text reads it, so
+    /// what Ctrl+c copies is what Delete removes.
+    fn delete_selection(&mut self) -> bool {
+        if !self.has_selection {
+            return false;
+        }
+
+        // Only the field that owns the selection consumes it. A selection
+        // is always made inside Additional Content, so the cursor being
+        // there too is the normal case; requiring it keeps Backspace in
+        // Path/Password from silently eating highlighted content.
+        if self.cursor_line < 2 {
+            return false;
+        }
+
+        let (start_line, start_col, end_line, end_col) = self.selection_bounds();
+        if start_line < 2 || end_line < 2 {
+            return false;
+        }
+        if (start_line, start_col) == (end_line, end_col) {
+            return false;
+        }
+
+        let mut lines: Vec<String> = self.content.lines().map(|s| s.to_string()).collect();
+
+        // Content line 0 is the password, so editor line N maps to content
+        // line N - 1: line 2 (the first Additional Content line) is index 1.
+        let start = start_line - 1;
+        let end = end_line - 1;
+        if start >= lines.len() {
+            return false;
+        }
+        let end = end.min(lines.len() - 1);
+
+        let start_col = start_col.min(lines[start].len());
+        let end_col = end_col.min(lines[end].len());
+
+        if start == end {
+            // Single-line selection: cut the range out of the line.
+            lines[start].replace_range(start_col..end_col, "");
+        } else {
+            // Multi-line: keep the tail of the last selected line, then
+            // drop every line from the first selected one up to it, and
+            // splice the tail onto the first.
+            let tail = lines[end][end_col..].to_string();
+            lines[start].truncate(start_col);
+            lines[start].push_str(&tail);
+            lines.drain(start + 1..=end);
+        }
+
+        self.content = lines.join("\n");
+        self.cursor_line = start_line;
+        self.cursor_col = start_col;
+        self.clear_selection();
+        true
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -296,9 +359,16 @@ impl EntryEditor {
             return;
         }
 
+        // With text selected, Backspace deletes the selection rather than
+        // discarding it (see delete_selection). A collapsed selection is
+        // not text to remove, so that case falls through to the
+        // character-level behaviour below rather than being swallowed.
+        if self.delete_selection() {
+            return;
+        }
+
         if self.has_selection {
             self.clear_selection();
-            return;
         }
 
         if self.cursor_line == 0 {
@@ -355,9 +425,15 @@ impl EntryEditor {
             return;
         }
 
+        // With text selected, Delete removes the selection (same as
+        // Backspace); a collapsed selection falls through to deleting the
+        // character after the cursor.
+        if self.delete_selection() {
+            return;
+        }
+
         if self.has_selection {
             self.clear_selection();
-            return;
         }
 
         if self.cursor_line == 0 {
@@ -846,6 +922,154 @@ mod tests {
         editor.start_selection();
         editor.insert_char('X');
         assert!(!editor.has_selection);
+    }
+
+    #[test]
+    fn test_backspace_deletes_selection_on_one_line() {
+        let mut editor = EntryEditor::from_decrypted("x", "pw\nhello world");
+        editor.cursor_line = 2;
+        editor.cursor_col = 0;
+        editor.start_selection();
+        editor.cursor_col = 5;
+        editor.update_selection();
+
+        editor.backspace();
+        assert_eq!(editor.content, "pw\n world");
+        assert!(!editor.has_selection);
+        assert_eq!(editor.cursor_line, 2);
+        assert_eq!(editor.cursor_col, 0);
+    }
+
+    #[test]
+    fn test_delete_deletes_selection_on_one_line() {
+        let mut editor = EntryEditor::from_decrypted("x", "pw\nhello world");
+        editor.cursor_line = 2;
+        editor.cursor_col = 5;
+        editor.start_selection();
+        editor.cursor_col = 11;
+        editor.update_selection();
+
+        editor.delete();
+        assert_eq!(editor.content, "pw\nhello");
+        assert!(!editor.has_selection);
+        assert_eq!(editor.cursor_col, 5);
+    }
+
+    #[test]
+    fn test_delete_selection_reversed_endpoints() {
+        let mut editor = EntryEditor::from_decrypted("x", "pw\nhello world");
+        editor.cursor_line = 2;
+        editor.cursor_col = 5;
+        editor.start_selection();
+        editor.cursor_col = 0;
+        editor.update_selection();
+
+        editor.delete();
+        assert_eq!(editor.content, "pw\n world");
+        assert_eq!(editor.cursor_col, 0);
+    }
+
+    #[test]
+    fn test_delete_selection_across_lines() {
+        let mut editor = EntryEditor::from_decrypted("x", "pw\nhello\nworld");
+        editor.cursor_line = 2;
+        editor.cursor_col = 1;
+        editor.start_selection();
+        editor.cursor_line = 3;
+        editor.cursor_col = 3;
+        editor.update_selection();
+
+        editor.delete();
+        assert_eq!(editor.content, "pw\nhld");
+        assert_eq!(editor.cursor_line, 2);
+        assert_eq!(editor.cursor_col, 1);
+        assert!(!editor.has_selection);
+    }
+
+    #[test]
+    fn test_delete_selection_to_end_of_line() {
+        let mut editor = EntryEditor::from_decrypted("x", "pw\nhello\nworld");
+        editor.cursor_line = 2;
+        editor.cursor_col = 2;
+        editor.start_selection();
+        editor.cursor_line = 3;
+        editor.cursor_col = 5;
+        editor.update_selection();
+
+        editor.delete();
+        assert_eq!(editor.content, "pw\nhe");
+    }
+
+    #[test]
+    fn test_delete_selection_spanning_whole_middle_line() {
+        let mut editor = EntryEditor::from_decrypted("x", "pw\none\ntwo\nthree");
+        editor.cursor_line = 2;
+        editor.cursor_col = 0;
+        editor.start_selection();
+        editor.cursor_line = 4;
+        editor.cursor_col = 0;
+        editor.update_selection();
+
+        editor.delete();
+        assert_eq!(editor.content, "pw\nthree");
+        assert_eq!(editor.cursor_line, 2);
+        assert_eq!(editor.cursor_col, 0);
+    }
+
+    #[test]
+    fn test_delete_selection_handles_multibyte_chars() {
+        let mut editor = EntryEditor::from_decrypted("x", "pw\nh\u{e9}llo w\u{f6}rld");
+        editor.cursor_line = 2;
+        // Columns are byte offsets (the editor's convention), so 1 is just
+        // after 'h' and 6 is just after the space.
+        editor.cursor_col = 1;
+        editor.start_selection();
+        editor.cursor_col = 6;
+        editor.update_selection();
+
+        assert_eq!(editor.get_selected_text().as_deref(), Some("\u{e9}llo"));
+        editor.backspace();
+        // The bytes around the selection must survive intact: no character
+        // is split and no partial UTF-8 sequence is left behind.
+        assert_eq!(editor.content, "pw\nh w\u{f6}rld");
+        assert_eq!(editor.cursor_col, 1);
+    }
+
+    #[test]
+    fn test_collapsed_selection_falls_through_to_char_delete() {
+        let mut editor = EntryEditor::from_decrypted("x", "pw\nhello");
+        editor.cursor_line = 2;
+        editor.cursor_col = 2;
+        editor.start_selection();
+        editor.update_selection();
+
+        // A zero-width selection is not text to remove: Backspace still
+        // removes the character before the cursor.
+        editor.backspace();
+        assert_eq!(editor.content, "pw\nhllo");
+        assert_eq!(editor.cursor_col, 1);
+    }
+
+    #[test]
+    fn test_delete_selection_not_consumed_from_another_field() {
+        let mut editor = EntryEditor::from_decrypted("x", "pw\nhello");
+        // Selection made in Additional Content, then the cursor moved back
+        // up to the Password field.
+        editor.cursor_line = 2;
+        editor.cursor_col = 0;
+        editor.start_selection();
+        editor.cursor_line = 2;
+        editor.cursor_col = 5;
+        editor.update_selection();
+        editor.cursor_line = 1;
+        editor.cursor_col = 2;
+
+        // The Password field does not own that selection, so Delete must
+        // not reach across and remove Additional Content: it edits the
+        // password instead.
+        editor.delete();
+        assert_eq!(editor.content, "pw\nhello");
+        assert_eq!(editor.cursor_line, 1);
     }
 
     #[test]
