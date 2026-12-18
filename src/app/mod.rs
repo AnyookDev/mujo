@@ -134,6 +134,13 @@ pub struct App {
     /// When the last character was added to jump_buf. None when the buffer
     /// is empty.
     pub jump_at: Option<Instant>,
+    /// When a confirm prompt last refused input (a key outside its
+    /// keybindings, or a click). Set by the refusal paths, cleared by
+    /// update() after ATTENTION_TTL. While it is live the prompt renders
+    /// reversed, so a user who reached the prompt by accident - or who is
+    /// clicking and pressing keys that do nothing - gets a visible reason
+    /// why nothing responds.
+    pub attention: Option<Instant>,
 }
 
 /// The sentence the ConfirmDelete bar shows while a pull that would merge
@@ -142,6 +149,11 @@ pub struct App {
 /// drift apart (a pending pull reuses AppMode::ConfirmDelete).
 pub const PULL_CONFIRM_SENTENCE: &str = "Pull would merge - continue? ";
 pub const JUMP_TIMEOUT: Duration = Duration::from_millis(800);
+
+/// How long a refused input leaves the confirm prompt reversed. Long enough
+/// to be caught by peripheral vision, short enough that it reads as a
+/// response to the keypress rather than as a state the prompt is stuck in.
+pub const ATTENTION_TTL: Duration = Duration::from_millis(600);
 
 impl App {
     pub fn new() -> Result<Self> {
@@ -206,6 +218,7 @@ impl App {
             new_store_stage: NewStoreStage::Confirm,
             jump_buf: String::new(),
             jump_at: None,
+            attention: None,
         };
 
         if store_path.exists() {
@@ -261,6 +274,22 @@ impl App {
         }
     }
 
+    /// Arm the attention pulse on the current modal prompt. Called when
+    /// input is refused, and when a prompt is first raised, so both an
+    /// accidental entry and a frustrated click produce the same visible
+    /// response. A no-op outside the modal prompts, so callers do not have
+    /// to guard the call themselves.
+    pub fn pulse_prompt(&mut self) {
+        if self.mode.is_modal_prompt() {
+            self.attention = Some(Instant::now());
+        }
+    }
+
+    /// True while the current prompt should render reversed.
+    pub fn attention_active(&self) -> bool {
+        self.attention.is_some()
+    }
+
     pub fn wipe_all_sensitive_data(&mut self) {
         self.clear_clipboard();
         self.clear_preview();
@@ -268,6 +297,14 @@ impl App {
 
     pub fn update(&mut self) {
         let now = Instant::now();
+
+        // A refused input pulses the prompt; drop the pulse once its TTL
+        // has passed so the reversal is transient, not a stuck state.
+        if let Some(at) = self.attention {
+            if now.duration_since(at) > ATTENTION_TTL {
+                self.attention = None;
+            }
+        }
 
         if now.duration_since(self.last_reload) > Duration::from_secs(5) {
             let _ = self.reload_entries();

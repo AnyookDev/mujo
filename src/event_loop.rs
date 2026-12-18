@@ -60,6 +60,14 @@ pub fn run_app() -> anyhow::Result<()> {
         let size = terminal.size()?;
         terminal.draw(|f| ui::draw(f, &mut app))?;
 
+        // Pulse a prompt as it is raised, whatever raised it. Doing it here
+        // rather than at each `mode = Confirm*` site means a new prompt
+        // cannot be added without getting the pulse: there are five raising
+        // sites across the editor, menu, git and delete flows, and a missed
+        // one would be silent. Detecting the transition needs the previous
+        // mode, so this is the one place that sees every change.
+        let mode_before = app.mode;
+
         let timeout = tick_rate
             .checked_sub(last_tick.elapsed())
             .unwrap_or_else(|| Duration::from_secs(0));
@@ -79,6 +87,16 @@ pub fn run_app() -> anyhow::Result<()> {
                 }
                 _ => {}
             }
+        }
+
+        // Only pulse when ARRIVING at a prompt from outside one. Moving
+        // between prompts is a step within a flow the user is already in -
+        // Move staging a ConfirmMove, or backing out of it - and alerting
+        // again there is noise: they know where they are, they just put
+        // themselves there deliberately. The refusal paths still re-arm the
+        // pulse on any rejected input, which is the case that needs it.
+        if arrived_at_prompt(mode_before, app.mode) {
+            app.pulse_prompt();
         }
 
         // A tty-handoff subcommand (push/pull/fetch) left and re-entered
@@ -101,6 +119,17 @@ pub fn run_app() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// True when a mode change means the user has ARRIVED at a modal prompt
+/// from outside one, which is the only transition worth pulsing.
+///
+/// Moving between two prompts is a step inside a flow the user is already
+/// in - Move staging a ConfirmMove, or a ConfirmMove returning to Move -
+/// so alerting again is noise rather than news. Refused input still re-arms
+/// the pulse through the refusal paths.
+fn arrived_at_prompt(before: models::AppMode, after: models::AppMode) -> bool {
+    before != after && after.is_modal_prompt() && !before.is_modal_prompt()
 }
 
 fn handle_key_event(app: &mut App, key: crossterm::event::KeyEvent) -> anyhow::Result<()> {
@@ -179,6 +208,13 @@ fn handle_mouse_event(
             (false, false)
         };
 
+    // A pulse is a response to something the user DID, so it must not fire
+    // on mere pointer motion: EnableMouseCapture reports every mouse move,
+    // and pulsing on those made the prompt strobe whenever the pointer
+    // crossed the window. Clicks and wheel events are deliberate; motion is
+    // not.
+    let is_action = !matches!(mouse.kind, MouseEventKind::Moved);
+
     match app.mode {
         models::AppMode::Editor => {
             if is_triple_click {
@@ -240,7 +276,12 @@ fn handle_mouse_event(
         }
         models::AppMode::ConfirmSave | models::AppMode::ConfirmDiscard => {
             // Block navigation while a confirmation prompt is pending.
-            // The user must answer with the keyboard (y/n/Esc) first.
+            // The user must answer with the keyboard (y/n/Esc) first. The
+            // pulse makes that refusal visible: a click that silently does
+            // nothing reads as a broken app, not as a pending question.
+            if is_action {
+                app.pulse_prompt();
+            }
             return Ok(());
         }
         models::AppMode::ConfirmDelete => {
@@ -251,17 +292,28 @@ fn handle_mouse_event(
             // the highlight - and any later keyboard action - points at
             // another. That is how the delete flow could abandon its own
             // deletion.
+            if is_action {
+                app.pulse_prompt();
+            }
             return Ok(());
         }
         models::AppMode::ConfirmMove => {
             // The prompt names a source/destination pair fixed when Enter
             // was pressed, so a click must not change what it describes.
+            if is_action {
+                app.pulse_prompt();
+            }
             return Ok(());
         }
         models::AppMode::AddFolder | models::AppMode::Move => {
             // Both prompts are typed into and commit against the selection
             // (Move reads it directly), so a click must not move the tree
             // selection out from under a half-typed name or destination.
+            // Pulse like the confirm prompts: a refused click is just as
+            // silent here.
+            if is_action {
+                app.pulse_prompt();
+            }
             return Ok(());
         }
         models::AppMode::Help => {
@@ -544,6 +596,35 @@ mod tests {
     }
 
     #[test]
+    fn mouse_motion_does_not_pulse_but_clicks_do() {
+        // EnableMouseCapture reports every pointer move, so pulsing on any
+        // mouse event made the prompt strobe as the pointer crossed the
+        // window. Only deliberate input may pulse.
+        let mut app = crate::handlers::app_with_entries(&["one", "two", "three"]);
+        app.selected = 0;
+        app.entry_to_delete = Some(0);
+        app.mode = AppMode::ConfirmDelete;
+
+        let moved = MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: TREE_COL,
+            row: TREE_ROW_1,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(&mut app, moved, size()).unwrap();
+        assert!(
+            !app.attention_active(),
+            "pointer motion alone must not pulse the prompt"
+        );
+
+        handle_mouse_event(&mut app, mouse_down(TREE_COL, TREE_ROW_1 + 1), size()).unwrap();
+        assert!(
+            app.attention_active(),
+            "a refused click must pulse the prompt"
+        );
+    }
+
+    #[test]
     fn test_confirm_move_ignores_clicks() {
         // The prompt names a staged source/destination pair; a click must
         // not move the selection underneath it.
@@ -576,6 +657,89 @@ mod tests {
             "the move source must not change under the prompt"
         );
         assert_eq!(app.mode, AppMode::Move);
+    }
+
+    #[test]
+    fn arriving_at_a_prompt_from_normal_pulses() {
+        // The accidental-`d` case: entering a prompt from outside one is
+        // exactly what the pulse is for.
+        assert!(arrived_at_prompt(AppMode::Normal, AppMode::ConfirmDelete));
+        assert!(arrived_at_prompt(AppMode::Normal, AppMode::AddFolder));
+        assert!(arrived_at_prompt(AppMode::Git, AppMode::ConfirmDelete));
+    }
+
+    #[test]
+    fn stepping_between_prompts_does_not_pulse() {
+        // Moving a folder: Normal -> Move pulses (arriving), then
+        // Move -> ConfirmMove must NOT pulse again - the user is mid-flow
+        // and put themselves there deliberately.
+        assert!(
+            !arrived_at_prompt(AppMode::Move, AppMode::ConfirmMove),
+            "staging a move must not re-alert the user"
+        );
+        // Backing out of the confirm returns to Move: also mid-flow.
+        assert!(
+            !arrived_at_prompt(AppMode::ConfirmMove, AppMode::Move),
+            "cancelling back to Move must not re-alert either"
+        );
+        // Between two y/n prompts.
+        assert!(!arrived_at_prompt(
+            AppMode::ConfirmSave,
+            AppMode::ConfirmDiscard
+        ));
+    }
+
+    #[test]
+    fn leaving_a_prompt_does_not_pulse() {
+        assert!(!arrived_at_prompt(AppMode::ConfirmDelete, AppMode::Normal));
+        assert!(!arrived_at_prompt(AppMode::ConfirmDelete, AppMode::Git));
+    }
+
+    #[test]
+    fn unrelated_mode_changes_do_not_pulse() {
+        assert!(!arrived_at_prompt(AppMode::Normal, AppMode::Normal));
+        assert!(!arrived_at_prompt(AppMode::Normal, AppMode::Search));
+        assert!(!arrived_at_prompt(AppMode::Help, AppMode::Normal));
+        assert!(!arrived_at_prompt(AppMode::Editor, AppMode::Git));
+    }
+
+    #[test]
+    fn add_folder_and_move_clicks_pulse() {
+        // These prompts refuse clicks just as silently as the confirm
+        // prompts, so they must pulse too.
+        for mode in [AppMode::AddFolder, AppMode::Move] {
+            let mut app = crate::handlers::app_with_entries(&["one", "two", "three"]);
+            app.selected = 0;
+            if mode == AppMode::Move {
+                app.move_source = Some("one".to_string());
+            }
+            app.mode = mode;
+
+            handle_mouse_event(&mut app, mouse_down(TREE_COL, TREE_ROW_1 + 1), size()).unwrap();
+
+            assert!(
+                app.attention_active(),
+                "{mode:?} must pulse on a refused click"
+            );
+            assert_eq!(app.selected, 0, "{mode:?} must still block the click");
+        }
+    }
+
+    #[test]
+    fn add_folder_motion_does_not_pulse() {
+        // The motion exclusion applies here too.
+        let mut app = crate::handlers::app_with_entries(&["one", "two", "three"]);
+        app.mode = AppMode::AddFolder;
+
+        let moved = MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: TREE_COL,
+            row: TREE_ROW_1,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(&mut app, moved, size()).unwrap();
+
+        assert!(!app.attention_active());
     }
 
     #[test]

@@ -26,7 +26,11 @@ pub fn handle_confirm_delete(app: &mut App, code: KeyCode) -> Result<()> {
                 app.mode = app.pull_return_mode;
                 app.message = Some(("Pull cancelled".to_string(), Instant::now()));
             }
-            _ => {}
+            _ => {
+                // Anything else is refused: pulse the prompt so the
+                // user can see it is waiting for y/n.
+                app.pulse_prompt();
+            }
         }
         return Ok(());
     }
@@ -114,7 +118,11 @@ pub fn handle_confirm_delete(app: &mut App, code: KeyCode) -> Result<()> {
                 app.message = Some(("Delete cancelled".to_string(), Instant::now()));
             }
         }
-        _ => {}
+        _ => {
+            // Anything else is refused: pulse the prompt so the
+            // user can see it is waiting for y/n.
+            app.pulse_prompt();
+        }
     }
     Ok(())
 }
@@ -141,7 +149,12 @@ pub fn handle_add_folder_mode(app: &mut App, code: KeyCode) -> Result<()> {
         KeyCode::Backspace => {
             app.command_buffer.pop();
         }
-        _ => {}
+        _ => {
+            // Letters are input here, but arrows, Tab and the like do
+            // nothing: pulse so the user can see the prompt is waiting for
+            // text rather than being unresponsive.
+            app.pulse_prompt();
+        }
     }
     Ok(())
 }
@@ -354,7 +367,12 @@ pub fn handle_move_mode(app: &mut App, code: KeyCode) -> Result<()> {
         KeyCode::Backspace => {
             app.command_buffer.pop();
         }
-        _ => {}
+        _ => {
+            // Letters are input here, but arrows, Tab and the like do
+            // nothing: pulse so the user can see the prompt is waiting for
+            // text rather than being unresponsive.
+            app.pulse_prompt();
+        }
     }
     Ok(())
 }
@@ -380,7 +398,11 @@ pub fn handle_confirm_move(app: &mut App, code: KeyCode) -> Result<()> {
             // Esc abandons the move outright, as it does from Move mode.
             leave_move(app);
         }
-        _ => {}
+        _ => {
+            // Anything else is refused: pulse the prompt so the
+            // user can see it is waiting for y/n.
+            app.pulse_prompt();
+        }
     }
     Ok(())
 }
@@ -423,7 +445,11 @@ pub fn handle_confirm_save(app: &mut App, code: KeyCode) -> Result<()> {
             }
             app.message = Some(("Save cancelled".to_string(), Instant::now()));
         }
-        _ => {}
+        _ => {
+            // Anything else is refused: pulse the prompt so the
+            // user can see it is waiting for y/n.
+            app.pulse_prompt();
+        }
     }
     Ok(())
 }
@@ -459,7 +485,11 @@ pub fn handle_confirm_discard(app: &mut App, code: KeyCode) -> Result<()> {
             // Keep editing: the editor is untouched, just leave the prompt.
             app.mode = AppMode::Editor;
         }
-        _ => {}
+        _ => {
+            // Anything else is refused: pulse the prompt so the
+            // user can see it is waiting for y/n.
+            app.pulse_prompt();
+        }
     }
     Ok(())
 }
@@ -583,6 +613,7 @@ mod tests {
             new_store_stage: NewStoreStage::Confirm,
             jump_buf: String::new(),
             jump_at: None,
+            attention: None,
         };
 
         handle_move_mode(&mut app, KeyCode::Enter).unwrap();
@@ -680,7 +711,74 @@ mod tests {
     }
 
     #[test]
-    fn test_confirm_move_ignores_other_keys() {
+    fn typed_prompts_pulse_on_unusable_keys_but_not_on_typing() {
+        // In AddFolder/Move letters are INPUT, so typing must never pulse;
+        // only keys that do nothing there (arrows, Tab, Delete) should.
+        let dir = tempfile::tempdir().unwrap();
+
+        for mode in [AppMode::AddFolder, AppMode::Move] {
+            let mut app = move_app(dir.path(), "one");
+            app.mode = mode;
+            app.attention = None;
+
+            // A letter is input: no pulse, and it lands in the buffer.
+            handle_add_folder_mode(&mut app, KeyCode::Char('a')).unwrap();
+            handle_move_mode(&mut app, KeyCode::Char('a')).unwrap();
+            assert!(
+                !app.attention_active(),
+                "{mode:?} must not pulse while the user is typing a name"
+            );
+            assert!(
+                app.command_buffer.ends_with('a'),
+                "{mode:?} must accept text"
+            );
+
+            // A key that does nothing there is refused: pulse.
+            handle_add_folder_mode(&mut app, KeyCode::Delete).unwrap();
+            handle_move_mode(&mut app, KeyCode::Delete).unwrap();
+            assert!(
+                app.attention_active(),
+                "{mode:?} must pulse on a key that does nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn refused_key_pulses_the_prompt() {
+        // A key outside the prompt's keybindings must arm the attention
+        // pulse: that is what makes the refusal visible instead of silent.
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = move_app(dir.path(), "one");
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+        app.attention = None;
+
+        handle_confirm_move(&mut app, KeyCode::Char('x')).unwrap();
+
+        assert!(
+            app.attention_active(),
+            "a refused key must pulse the prompt"
+        );
+        assert_eq!(app.mode, AppMode::ConfirmMove, "and must not dismiss it");
+    }
+
+    #[test]
+    fn accepted_key_does_not_pulse() {
+        // y/n/Esc are answers, not refusals: they must not arm the pulse.
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = move_app(dir.path(), "one");
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+        app.attention = None;
+
+        handle_confirm_move(&mut app, KeyCode::Char('n')).unwrap();
+
+        assert!(
+            !app.attention_active(),
+            "answering the prompt is not a refusal and must not pulse"
+        );
+    }
+
+    #[test]
+    fn confirm_move_ignores_other_keys() {
         // Only y/n/Esc may act: a stray keypress must not commit the move
         // or leave the prompt.
         let dir = tempfile::tempdir().unwrap();

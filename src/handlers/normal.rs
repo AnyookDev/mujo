@@ -490,6 +490,7 @@ pub(crate) mod tests {
             new_store_stage: NewStoreStage::Confirm,
             jump_buf: String::new(),
             jump_at: None,
+            attention: None,
         }
     }
 
