@@ -144,6 +144,7 @@ fn handle_key_event(app: &mut App, key: crossterm::event::KeyEvent) -> anyhow::R
         AppMode::ConfirmDelete => handlers::handle_confirm_delete(app, key.code)?,
         AppMode::ConfirmSave => handlers::handle_confirm_save(app, key.code)?,
         AppMode::ConfirmDiscard => handlers::handle_confirm_discard(app, key.code)?,
+        AppMode::ConfirmMove => handlers::handle_confirm_move(app, key.code)?,
         AppMode::AddFolder => handlers::handle_add_folder_mode(app, key.code)?,
         AppMode::Move => handlers::handle_move_mode(app, key.code)?,
         AppMode::NewStore => handlers::handle_new_store_mode(app, key)?,
@@ -249,9 +250,12 @@ fn handle_mouse_event(
             // selection would leave the sentence describing one entry while
             // the highlight - and any later keyboard action - points at
             // another. That is how the delete flow could abandon its own
-            // deletion. AddFolder/Move are modal for the same reason: their
-            // prompts commit relative to the selection, which a click must
-            // not be able to change underneath them.
+            // deletion.
+            return Ok(());
+        }
+        models::AppMode::ConfirmMove => {
+            // The prompt names a source/destination pair fixed when Enter
+            // was pressed, so a click must not change what it describes.
             return Ok(());
         }
         models::AppMode::AddFolder | models::AppMode::Move => {
@@ -537,6 +541,23 @@ mod tests {
             "scrolling must not move the selection either"
         );
         assert_eq!(app.mode, AppMode::ConfirmDelete);
+    }
+
+    #[test]
+    fn test_confirm_move_ignores_clicks() {
+        // The prompt names a staged source/destination pair; a click must
+        // not move the selection underneath it.
+        let mut app = crate::handlers::app_with_entries(&["one", "two", "three"]);
+        app.selected = 0;
+        app.move_source = Some("one".to_string());
+        app.move_dest = Some("two".to_string());
+        app.mode = AppMode::ConfirmMove;
+
+        handle_mouse_event(&mut app, mouse_down(TREE_COL, TREE_ROW_1 + 1), size()).unwrap();
+
+        assert_eq!(app.selected, 0, "the staged move must not be disturbed");
+        assert_eq!(app.mode, AppMode::ConfirmMove);
+        assert_eq!(app.move_dest.as_deref(), Some("two"));
     }
 
     #[test]

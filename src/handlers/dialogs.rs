@@ -169,134 +169,199 @@ fn normalize_dest(dest: &str, store_path: &std::path::Path) -> Option<String> {
     }
 }
 
+/// Validate the destination typed in Move mode and, when it is acceptable,
+/// enter the ConfirmMove prompt with it held in `move_dest`. On any
+/// rejection the message explains why and Move mode is left, matching the
+/// previous immediate-failure behaviour.
+///
+/// Rejections stay in Move mode (not the prompt) on purpose: the status bar
+/// only surfaces `app.message` outside the confirm modes, so a message
+/// raised while a prompt is up would never be seen.
+///
+/// The destination is resolved and validated HERE, before the prompt, so
+/// the sentence the user confirms names the exact string `y` will commit -
+/// validation that could still change or reject it afterwards would make
+/// the prompt a lie.
+fn stage_move(app: &mut App, source: &str, dest_raw: &str) {
+    let dest_raw = dest_raw.trim().trim_end_matches('/');
+
+    if dest_raw.is_empty() {
+        app.message = Some(("Destination cannot be empty".to_string(), Instant::now()));
+        return;
+    }
+
+    if source == dest_raw {
+        app.message = Some((
+            "Source and destination are the same".to_string(),
+            Instant::now(),
+        ));
+        leave_move(app);
+        return;
+    }
+
+    if let Err(e) = validate_entry_path(dest_raw) {
+        app.message = Some((format!("Error: {}", e), Instant::now()));
+        leave_move(app);
+        return;
+    }
+
+    // Normalize the destination before handing it to `pass mv`. pass builds
+    // its destination as "$PREFIX/<dest>", so an absolute dest would be
+    // recreated *inside* the store: moving an entry to "/home/me/nested1"
+    // produced ~/.password-store/home/me/nested1. Strip a leading store
+    // prefix (e.g. a pasted absolute path into the store) and reject any
+    // other absolute path.
+    let dest: String = match normalize_dest(dest_raw, &app.store_path) {
+        Some(d) => d,
+        None => {
+            app.message = Some((
+                format!(
+                    "Destination must be inside the password store ({})",
+                    app.store_path.to_string_lossy()
+                ),
+                Instant::now(),
+            ));
+            leave_move(app);
+            return;
+        }
+    };
+
+    if dest.is_empty() {
+        app.message = Some((
+            "Destination cannot be the store root".to_string(),
+            Instant::now(),
+        ));
+        leave_move(app);
+        return;
+    }
+
+    let store_path = &app.store_path;
+    let dest_with_gpg = if dest.ends_with(".gpg") {
+        store_path.join(&dest)
+    } else {
+        store_path.join(format!("{}.gpg", dest))
+    };
+
+    if dest_with_gpg.exists() {
+        app.message = Some((format!("{} already exists", dest), Instant::now()));
+        leave_move(app);
+        return;
+    }
+
+    // The old immediate-move path announced a not-yet-existing parent
+    // folder here. It cannot survive into the prompt (messages do not
+    // render there), so the prompt sentence carries it instead - see
+    // ui::status_bar's ConfirmMove arm - which is the better place for it
+    // anyway: the user sees it at the moment they decide.
+
+    // Hold the destination and ask. The source stays in move_source so the
+    // prompt and the commit read the same pair.
+    app.move_dest = Some(dest);
+    app.mode = AppMode::ConfirmMove;
+}
+
+/// True when committing `dest` will create its parent folder first, so the
+/// ConfirmMove prompt can say so before the move runs.
+pub(crate) fn move_creates_parent(app: &App, dest: &str) -> bool {
+    std::path::Path::new(dest)
+        .parent()
+        .map(|p| !app.store_path.join(p).exists())
+        .unwrap_or(false)
+}
+
+/// Leave Move mode and drop the pending source/destination. Used by both
+/// the cancel paths and the successful commit.
+fn leave_move(app: &mut App) {
+    app.mode = AppMode::Normal;
+    app.command_buffer.clear();
+    app.move_source = None;
+    app.move_dest = None;
+}
+
+/// Run the `pass mv` the ConfirmMove prompt just confirmed, using the
+/// destination staged in `move_dest`. The user already saw this exact
+/// destination, so nothing is re-validated here; a failure at this point is
+/// reported like any other move error.
+fn commit_move(app: &mut App) {
+    let source = app.move_source.clone().unwrap_or_default();
+    let dest = app.move_dest.clone().unwrap_or_default();
+    let store_path = app.store_path.clone();
+
+    if source.is_empty() || dest.is_empty() {
+        // Nothing to do: a prompt with no staged destination cannot commit.
+        leave_move(app);
+        return;
+    }
+
+    let dest_path = store_path.join(&dest);
+    let is_dest_dir = dest_path.is_dir();
+
+    if let Err(e) = PassCommand::mv(&source, &dest, is_dest_dir) {
+        app.message = Some((format!("Move failed: {}", e), Instant::now()));
+    } else {
+        let final_dest = if is_dest_dir {
+            format!(
+                "{}/{}",
+                dest,
+                std::path::Path::new(&source)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&source)
+            )
+        } else {
+            dest.clone()
+        };
+        app.message = Some((format!("Moved {} → {}", source, final_dest), Instant::now()));
+        let _ = app.reload_entries();
+    }
+
+    leave_move(app);
+}
+
 pub fn handle_move_mode(app: &mut App, code: KeyCode) -> Result<()> {
     let source = app.move_source.clone().unwrap_or_default();
 
     match code {
         KeyCode::Esc => {
-            app.mode = AppMode::Normal;
-            app.command_buffer.clear();
-            app.move_source = None;
+            leave_move(app);
         }
         KeyCode::Enter => {
+            // Enter stages the destination and asks; it no longer renames
+            // outright. See ConfirmMove.
             if !app.command_buffer.is_empty() {
-                let dest_raw = app.command_buffer.trim().trim_end_matches('/');
-
-                if dest_raw.is_empty() {
-                    app.message = Some(("Destination cannot be empty".to_string(), Instant::now()));
-                    return Ok(());
-                }
-
-                if source == dest_raw {
-                    app.message = Some((
-                        "Source and destination are the same".to_string(),
-                        Instant::now(),
-                    ));
-                    app.mode = AppMode::Normal;
-                    app.command_buffer.clear();
-                    app.move_source = None;
-                    return Ok(());
-                }
-
-                if let Err(e) = validate_entry_path(dest_raw) {
-                    app.message = Some((format!("Error: {}", e), Instant::now()));
-                    app.mode = AppMode::Normal;
-                    app.command_buffer.clear();
-                    app.move_source = None;
-                    return Ok(());
-                }
-
-                // Normalize the destination before handing it to `pass mv`.
-                // pass builds its destination as "$PREFIX/<dest>", so an
-                // absolute dest would be recreated *inside* the store:
-                // moving an entry to "/home/me/nested1" produced
-                // ~/.password-store/home/me/nested1. Strip a leading store
-                // prefix (e.g. a pasted absolute path into the store) and
-                // reject any other absolute path.
-                let dest: String = match normalize_dest(dest_raw, &app.store_path) {
-                    Some(d) => d,
-                    None => {
-                        app.message = Some((
-                            format!(
-                                "Destination must be inside the password store ({})",
-                                app.store_path.to_string_lossy()
-                            ),
-                            Instant::now(),
-                        ));
-                        app.mode = AppMode::Normal;
-                        app.command_buffer.clear();
-                        app.move_source = None;
-                        return Ok(());
-                    }
-                };
-
-                if dest.is_empty() {
-                    app.message = Some((
-                        "Destination cannot be the store root".to_string(),
-                        Instant::now(),
-                    ));
-                    app.mode = AppMode::Normal;
-                    app.command_buffer.clear();
-                    app.move_source = None;
-                    return Ok(());
-                }
-
-                let store_path = &app.store_path;
-                let dest_with_gpg = if dest.ends_with(".gpg") {
-                    store_path.join(&dest)
-                } else {
-                    store_path.join(format!("{}.gpg", dest))
-                };
-
-                if dest_with_gpg.exists() {
-                    app.message = Some((format!("{} already exists", dest), Instant::now()));
-                    app.mode = AppMode::Normal;
-                    app.command_buffer.clear();
-                    app.move_source = None;
-                    return Ok(());
-                }
-
-                let parent = std::path::Path::new(&dest).parent();
-                if let Some(p) = parent {
-                    let parent_path = store_path.join(p);
-                    if !parent_path.exists() {
-                        app.message = Some((
-                            format!("Creating new folder: {}", p.display()),
-                            Instant::now(),
-                        ));
-                    }
-                }
-
-                let dest_path = store_path.join(&dest);
-                let is_dest_dir = dest_path.is_dir();
-
-                if let Err(e) = PassCommand::mv(&source, &dest, is_dest_dir) {
-                    app.message = Some((format!("Move failed: {}", e), Instant::now()));
-                } else {
-                    let final_dest = if is_dest_dir {
-                        format!(
-                            "{}/{}",
-                            dest,
-                            std::path::Path::new(&source)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or(&source)
-                        )
-                    } else {
-                        dest.clone()
-                    };
-                    app.message =
-                        Some((format!("Moved {} → {}", source, final_dest), Instant::now()));
-                    let _ = app.reload_entries();
-                }
+                let dest_raw = app.command_buffer.clone();
+                stage_move(app, &source, &dest_raw);
             }
-            app.mode = AppMode::Normal;
-            app.command_buffer.clear();
-            app.move_source = None;
         }
         KeyCode::Char(c) => app.command_buffer.push(c),
         KeyCode::Backspace => {
             app.command_buffer.pop();
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// The ConfirmMove prompt: y runs the staged move, n/Esc returns to Move
+/// mode with the typed destination intact, so a typo is correctable rather
+/// than a dead end.
+pub fn handle_confirm_move(app: &mut App, code: KeyCode) -> Result<()> {
+    match code {
+        KeyCode::Char('y') | KeyCode::Char('Y') => {
+            commit_move(app);
+        }
+        KeyCode::Char('n') | KeyCode::Char('N') => {
+            // Back to Move mode to fix the destination. command_buffer
+            // still holds exactly what the user typed - stage_move and
+            // commit_move never touch it - so editing continues where it
+            // left off, and a second Enter re-stages from the same text.
+            // Only the staged (normalized) destination is dropped.
+            app.move_dest = None;
+            app.mode = AppMode::Move;
+        }
+        KeyCode::Esc => {
+            // Esc abandons the move outright, as it does from Move mode.
+            leave_move(app);
         }
         _ => {}
     }
@@ -489,6 +554,7 @@ mod tests {
             last_click: None,
             context_menu: None,
             move_source: Some("work".to_string()),
+            move_dest: None,
             config: Config::default(),
             preview_scroll_offset: 0,
             preview_h_scroll: 0,
@@ -509,5 +575,214 @@ mod tests {
             "traversal dest must produce an Error message: {msg}"
         );
         assert_eq!(app.mode, AppMode::Normal);
+    }
+    /// A store-backed App in Move mode, so the confirm flow can be driven
+    /// with real filesystem checks (destination existence, parent folder).
+    fn move_app(dir: &std::path::Path, source: &str) -> App {
+        let mut app = crate::handlers::app_with_entries(&["one", "two"]);
+        app.store_path = dir.to_path_buf();
+        app.move_source = Some(source.to_string());
+        app.command_buffer = "newdest".to_string();
+        app.mode = AppMode::Move;
+        app
+    }
+
+    #[test]
+    fn test_enter_in_move_mode_stages_instead_of_moving() {
+        // The whole point of ConfirmMove: Enter must not rename anything.
+        // Only the mode and the staged destination change.
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = move_app(dir.path(), "one");
+
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+
+        assert_eq!(
+            app.mode,
+            AppMode::ConfirmMove,
+            "Enter must ask before moving, not move"
+        );
+        assert_eq!(app.move_dest.as_deref(), Some("newdest"));
+        assert_eq!(
+            app.move_source.as_deref(),
+            Some("one"),
+            "the source must still be held for the commit"
+        );
+        assert!(
+            !dir.path().join("newdest.gpg").exists(),
+            "nothing may be written before the user confirms"
+        );
+    }
+
+    #[test]
+    fn test_confirm_move_y_commits_staged_destination() {
+        // The commit path runs pass mv, which needs a real store: assert on
+        // the state transition and that the staged pair is consumed.
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = move_app(dir.path(), "one");
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+        assert_eq!(app.mode, AppMode::ConfirmMove);
+
+        // y commits; pass mv is expected to fail here (no real store), and
+        // a failure must still leave Move mode with nothing staged.
+        handle_confirm_move(&mut app, KeyCode::Char('y')).unwrap();
+
+        assert_eq!(app.mode, AppMode::Normal);
+        assert!(app.move_source.is_none(), "source must be cleared");
+        assert!(app.move_dest.is_none(), "destination must be cleared");
+        assert!(app.command_buffer.is_empty());
+    }
+
+    #[test]
+    fn test_confirm_move_n_returns_to_move_with_buffer_intact() {
+        // A typo must be correctable, not a dead end: n returns to Move
+        // mode with the typed destination still in the buffer.
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = move_app(dir.path(), "one");
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+
+        handle_confirm_move(&mut app, KeyCode::Char('n')).unwrap();
+
+        assert_eq!(app.mode, AppMode::Move, "n must return to editing the move");
+        assert_eq!(app.command_buffer, "newdest", "the typed text must survive");
+        assert_eq!(app.move_source.as_deref(), Some("one"));
+        assert!(app.move_dest.is_none(), "the staged dest must be dropped");
+    }
+
+    #[test]
+    fn test_confirm_move_esc_abandons_the_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = move_app(dir.path(), "one");
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+
+        handle_confirm_move(&mut app, KeyCode::Esc).unwrap();
+
+        assert_eq!(app.mode, AppMode::Normal);
+        assert!(app.move_source.is_none());
+        assert!(app.move_dest.is_none());
+        assert!(app.command_buffer.is_empty());
+    }
+
+    #[test]
+    fn test_confirm_move_ignores_other_keys() {
+        // Only y/n/Esc may act: a stray keypress must not commit the move
+        // or leave the prompt.
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = move_app(dir.path(), "one");
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+
+        for code in [KeyCode::Char('x'), KeyCode::Enter, KeyCode::Backspace] {
+            handle_confirm_move(&mut app, code).unwrap();
+            assert_eq!(
+                app.mode,
+                AppMode::ConfirmMove,
+                "{code:?} must not dismiss the prompt"
+            );
+            assert_eq!(app.move_dest.as_deref(), Some("newdest"));
+        }
+    }
+
+    #[test]
+    fn test_move_rejects_existing_destination_before_prompting() {
+        // A destination that already exists is refused with a message and
+        // no prompt: the message has to render, and it cannot in a confirm
+        // mode (see message_slot_available).
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("taken.gpg"), "x").unwrap();
+        let mut app = move_app(dir.path(), "one");
+        app.command_buffer = "taken".to_string();
+
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+
+        assert_eq!(app.mode, AppMode::Normal, "a rejected move must not prompt");
+        assert!(
+            app.message.as_ref().unwrap().0.contains("already exists"),
+            "the rejection must be explained: {:?}",
+            app.message
+        );
+        assert!(app.move_dest.is_none());
+    }
+
+    #[test]
+    fn test_move_creates_parent_reports_missing_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = move_app(dir.path(), "one");
+
+        // "nested/deep" has no parent folder yet.
+        assert!(move_creates_parent(&app, "nested/deep"));
+        // A top-level destination has the store itself as parent.
+        assert!(!move_creates_parent(&app, "flat"));
+        // An existing folder is not "created".
+        std::fs::create_dir_all(dir.path().join("here")).unwrap();
+        assert!(!move_creates_parent(&app, "here/entry"));
+    }
+
+    #[test]
+    fn test_confirm_move_n_then_edit_then_enter_restages() {
+        // The full typo-recovery loop: Enter stages, n returns to editing,
+        // the text is corrected, Enter stages the corrected destination.
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = move_app(dir.path(), "one");
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+        assert_eq!(app.move_dest.as_deref(), Some("newdest"));
+
+        handle_confirm_move(&mut app, KeyCode::Char('n')).unwrap();
+        // Fix the typo the same way a user would: backspace then retype.
+        handle_move_mode(&mut app, KeyCode::Backspace).unwrap();
+        handle_move_mode(&mut app, KeyCode::Char('t')).unwrap();
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+
+        assert_eq!(app.mode, AppMode::ConfirmMove);
+        assert_eq!(
+            app.move_dest.as_deref(),
+            Some("newdest"),
+            "the corrected text must be what gets staged"
+        );
+    }
+
+    #[test]
+    fn test_confirm_move_prompt_survives_repeated_enter() {
+        // Enter while the prompt is up must not re-stage or commit: only
+        // y/n/Esc act on a ConfirmMove prompt.
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = move_app(dir.path(), "one");
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+
+        handle_confirm_move(&mut app, KeyCode::Enter).unwrap();
+        handle_confirm_move(&mut app, KeyCode::Enter).unwrap();
+
+        assert_eq!(app.mode, AppMode::ConfirmMove);
+        assert_eq!(app.move_dest.as_deref(), Some("newdest"));
+    }
+
+    #[test]
+    fn test_move_prompt_shows_staged_destination() {
+        // The sentence must name exactly what y commits: the staged
+        // destination, not whatever the buffer happens to hold.
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = move_app(dir.path(), "one");
+        handle_move_mode(&mut app, KeyCode::Enter).unwrap();
+
+        // Editing the buffer after staging must not change the prompt.
+        app.command_buffer = "somethingelse".to_string();
+
+        let units = crate::ui::status_bar::confirm_move_units(
+            &app,
+            ratatui::style::Color::Reset,
+            ratatui::style::Style::default(),
+            ratatui::style::Style::default(),
+        );
+        let rendered: String = units
+            .iter()
+            .flat_map(|u| u.iter())
+            .map(|s| s.content.to_string())
+            .collect();
+        assert!(
+            rendered.contains("newdest"),
+            "the prompt must name the staged destination: {rendered}"
+        );
+        assert!(
+            !rendered.contains("somethingelse"),
+            "the prompt must not follow the buffer: {rendered}"
+        );
     }
 }

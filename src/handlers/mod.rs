@@ -11,9 +11,10 @@ mod search;
 #[cfg(test)]
 pub(crate) use normal::tests::app_with_entries;
 
+pub(crate) use dialogs::move_creates_parent;
 pub use dialogs::{
-    handle_add_folder_mode, handle_confirm_delete, handle_confirm_discard, handle_confirm_save,
-    handle_move_mode,
+    handle_add_folder_mode, handle_confirm_delete, handle_confirm_discard, handle_confirm_move,
+    handle_confirm_save, handle_move_mode,
 };
 pub use editor::{
     handle_editor_double_click, handle_editor_mode, handle_editor_mouse, handle_editor_triple_click,

@@ -106,6 +106,11 @@ pub struct App {
     pub last_click: Option<(Instant, (u16, u16), u8)>,
     pub context_menu: Option<ContextMenu>,
     pub move_source: Option<String>,
+    /// The destination typed in Move mode and held while the ConfirmMove
+    /// prompt is up, so the prompt can name it and `y` can commit exactly
+    /// what was shown. Cleared on cancel, so a stale destination cannot be
+    /// confirmed later.
+    pub move_dest: Option<String>,
     pub config: Config,
     pub preview_scroll_offset: usize,
     pub preview_h_scroll: usize,
@@ -189,6 +194,7 @@ impl App {
             last_click: None,
             context_menu: None,
             move_source: None,
+            move_dest: None,
             config,
             preview_scroll_offset: 0,
             preview_h_scroll: 0,

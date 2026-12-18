@@ -20,6 +20,11 @@ pub enum AppMode {
     ConfirmDelete,
     ConfirmSave,
     ConfirmDiscard,
+    /// The y/n prompt that stands between typing a move destination and
+    /// running `pass mv`. Unlike AddFolder, a move renames an existing
+    /// entry, so the user gets a chance to see "Move x → y?" before it
+    /// happens.
+    ConfirmMove,
     AddFolder,
     Move,
     ContextMenu,

@@ -478,6 +478,7 @@ pub(crate) mod tests {
             last_click: None,
             context_menu: None,
             move_source: None,
+            move_dest: None,
             config: Config::default(),
             preview_scroll_offset: 0,
             preview_h_scroll: 0,

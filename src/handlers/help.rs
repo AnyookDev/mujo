@@ -41,6 +41,7 @@ pub fn maybe_open_help(app: &mut App, key: &KeyEvent) -> bool {
                 | AppMode::ConfirmDelete
                 | AppMode::ConfirmSave
                 | AppMode::ConfirmDiscard
+                | AppMode::ConfirmMove
         )
     {
         open_help(app);

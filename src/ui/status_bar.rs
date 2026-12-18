@@ -117,6 +117,38 @@ pub(crate) fn confirm_delete_units(
     ]
 }
 
+/// Units for the ConfirmMove status bar. The sentence names the exact
+/// source/destination pair the handler staged - both halves come from the
+/// held values, never from the live command buffer - so what the user reads
+/// is what `y` will commit. Extracted from draw_status_bar so tests can
+/// assert on the real units rather than a copy of their literals.
+pub(crate) fn confirm_move_units(
+    app: &App,
+    text: Color,
+    key_style: Style,
+    dim: Style,
+) -> Vec<Vec<Span<'static>>> {
+    let source = app.move_source.clone().unwrap_or_default();
+    let dest = app.move_dest.clone().unwrap_or_default();
+
+    let mut units = vec![vec![Span::styled(
+        format!("Move '{}' \u{2192} '{}'? ", source, dest),
+        Style::default().fg(text),
+    )]];
+
+    // A destination under a folder that does not exist yet makes the move
+    // create it. The old immediate path announced this in app.message,
+    // which does not render while a prompt is up, so it rides on the prompt
+    // sentence instead - and this is the better moment for it anyway.
+    if crate::handlers::move_creates_parent(app, &dest) {
+        units.push(vec![Span::styled("(creates the folder) ".to_string(), dim)]);
+    }
+
+    units.push(key_unit("y", key_style, ":confirm ", dim));
+    units.push(key_unit("n", key_style, ":cancel", dim));
+    units
+}
+
 /// Whether the context slot may show a pending message in this mode.
 /// Messages only surface where they are produced, so a stale toast can
 /// never hide a prompt. A Ready git pane does take them - blocked and
@@ -139,6 +171,7 @@ pub(crate) fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         AppMode::ConfirmDelete => "Confirm",
         AppMode::ConfirmSave => "Confirm",
         AppMode::ConfirmDiscard => "Confirm",
+        AppMode::ConfirmMove => "Confirm",
         AppMode::AddFolder => "Add",
         AppMode::Move => "Move",
         AppMode::ContextMenu => "Menu",
@@ -250,7 +283,9 @@ pub(crate) fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         let line2 = vec![
             Span::styled("   ", Style::default()),
             Span::styled("Enter", cyan_bold),
-            Span::styled(":move  ", Style::default().fg(secondary)),
+            // ":move" would now overstate what Enter does - it stages the
+            // destination and asks. The prompt itself says ":confirm".
+            Span::styled(":continue  ", Style::default().fg(secondary)),
             Span::styled("Esc", cyan_bold),
             Span::styled(":cancel", Style::default().fg(secondary)),
         ];
@@ -454,6 +489,9 @@ pub(crate) fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
                 units.push(key_unit("n", cyan_bold, ":discard ", dim));
                 units.push(key_unit("Esc", cyan_bold, ":keep editing", dim));
             }
+            AppMode::ConfirmMove => {
+                units.extend(confirm_move_units(app, text, cyan_bold, dim));
+            }
             AppMode::AddFolder | AppMode::Move => unreachable!(),
         }
     }
@@ -513,6 +551,43 @@ mod tests {
         assert_eq!(rect.y, 0);
         assert!(rect.x + rect.width <= 80);
         assert!(rect.y + rect.height <= 24);
+    }
+
+    #[test]
+    fn confirm_move_prompt_names_both_halves() {
+        // End-to-end through the real renderer: the sentence the user sees
+        // must contain the staged source and destination, so what they read
+        // is what y commits.
+        use crate::models::AppMode;
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let mut app = crate::handlers::app_with_entries(&["one", "two"]);
+        app.mode = AppMode::ConfirmMove;
+        app.move_source = Some("work/github".to_string());
+        app.move_dest = Some("work/gitlab".to_string());
+
+        let backend = TestBackend::new(100, 4);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| draw_status_bar(f, &app, f.size()))
+            .unwrap();
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol.chars().next().unwrap_or(' '))
+            .collect();
+        assert!(
+            rendered.contains("work/github") && rendered.contains("work/gitlab"),
+            "the prompt must name source and destination: {rendered}"
+        );
+        assert!(
+            rendered.contains("y") && rendered.contains("cancel"),
+            "the prompt must offer the y/n answers: {rendered}"
+        );
     }
 
     #[test]
