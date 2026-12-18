@@ -1,3 +1,4 @@
+use crate::cli::arg_value;
 use crate::{app, handlers, keys, models, ui};
 
 use app::App;
@@ -8,14 +9,6 @@ use std::time::{Duration, Instant};
 
 fn rect_contains(rect: ratatui::layout::Rect, x: u16, y: u16) -> bool {
     x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height
-}
-
-fn arg_value(flag: &str) -> Option<String> {
-    let args: Vec<String> = std::env::args().collect();
-    args.iter()
-        .position(|a| a == flag)
-        .and_then(|i| args.get(i + 1))
-        .cloned()
 }
 
 pub fn run_app() -> anyhow::Result<()> {
@@ -42,6 +35,24 @@ pub fn run_app() -> anyhow::Result<()> {
             .as_deref(),
         &app.config.display.keyboard,
     );
+    // The theme, transparency and clipboard timeout flags override the
+    // config for this run only. They are applied to the in-memory config
+    // rather than to a separate layer, so everything downstream - the UI
+    // colors, the editor's generator, the clipboard timer - sees one
+    // consistent set of values, and nothing is written back to disk.
+    //
+    // Validation already ran in main(), before the terminal was taken over;
+    // an invalid value cannot reach here.
+    let cli = crate::cli::overrides().unwrap_or_default();
+    if let Some(theme) = cli.theme {
+        app.config.colors.theme = theme;
+    }
+    if let Some(transparent) = cli.transparent {
+        app.config.colors.transparent = transparent;
+    }
+    if let Some(seconds) = cli.timeout_seconds {
+        app.config.clipboard.timeout_seconds = seconds;
+    }
     // The keyboard platform must be resolved BEFORE the first draw: the
     // help body and the status bar advertise chords through keys::advertised.
     keys::set_keyboard(keys::resolve_keyboard(&app.config.display.keyboard));

@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 
+use crate::cli::arg_value;
 use crate::config::Config;
 use crate::keys;
 use crate::pass;
@@ -46,17 +47,6 @@ fn env_or_dash(key: &str) -> String {
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "-".to_string())
-}
-
-/// The value following a `--flag value` pair on the command line, mirroring
-/// main's arg_value helper so the report sees the same overrides the TUI
-/// would.
-fn arg_value(flag: &str) -> Option<String> {
-    let args: Vec<String> = std::env::args().collect();
-    args.iter()
-        .position(|a| a == flag)
-        .and_then(|i| args.get(i + 1))
-        .cloned()
 }
 
 /// Path of the gpg-agent config file: $GNUPGHOME/gpg-agent.conf when
@@ -469,6 +459,24 @@ pub fn report() -> String {
     config.display.keyboard =
         keys::effective_keyboard_mode(arg_value("--keyboard").as_deref(), &raw_keyboard);
 
+    // Theme, transparency and clipboard timeout have no env layer: the flag
+    // overrides the config directly, matching run_app. The raw values are
+    // kept for the "config" lines so the report shows what the flag
+    // replaced as well as what it produced.
+    let raw_theme = config.colors.theme.clone();
+    let raw_transparent = config.colors.transparent;
+    let raw_timeout = config.clipboard.timeout_seconds;
+    let cli = crate::cli::overrides().unwrap_or_default();
+    if let Some(theme) = cli.theme {
+        config.colors.theme = theme;
+    }
+    if let Some(transparent) = cli.transparent {
+        config.colors.transparent = transparent;
+    }
+    if let Some(seconds) = cli.timeout_seconds {
+        config.clipboard.timeout_seconds = seconds;
+    }
+
     entries.push(field("mujo version", env!("CARGO_PKG_VERSION")));
 
     let term_program = std::env::var("TERM_PROGRAM").ok().filter(|v| !v.is_empty());
@@ -560,6 +568,32 @@ pub fn report() -> String {
     };
     entries.push(field("keyboard config", &raw_keyboard));
     entries.push(field("keyboard effective", keyboard_platform));
+
+    // Theme, transparency and clipboard timeout. The "config" lines show
+    // what the file held; the "effective" lines what this run will use, so
+    // a --theme/--transparent/--timeout override is visible as the
+    // difference between them.
+    let theme = config.effective_theme();
+    let theme_effective = if config.colors.theme.eq_ignore_ascii_case(&raw_theme) {
+        config.colors.theme.clone()
+    } else {
+        format!("{} (overridden)", config.colors.theme)
+    };
+    entries.push(field("theme config", &raw_theme));
+    entries.push(field("theme effective", &theme_effective));
+    entries.push(field("transparent config", &raw_transparent.to_string()));
+    entries.push(field(
+        "transparent effective",
+        &config.colors.transparent.to_string(),
+    ));
+    entries.push(field("clipboard timeout config", &raw_timeout.to_string()));
+    entries.push(field(
+        "clipboard timeout effective",
+        &config.clipboard.timeout_seconds.to_string(),
+    ));
+    // The resolved background is what "transparent" actually changes, so
+    // print it: it is the value that makes the flag's effect visible.
+    entries.push(field("theme background", &theme.background));
 
     // GPG_TTY: gpg uses it to find the terminal for passphrase prompts.
     // mujo sets it for gpg-invoking children when it is unset, so an
@@ -844,6 +878,28 @@ mod tests {
         assert!(!is_nerd_name("DejaVu Sans"));
         assert!(!is_nerd_name("Arial"));
         assert!(!is_nerd_name(""));
+    }
+
+    #[test]
+    fn report_includes_theme_transparency_and_timeout() {
+        // The new override lines must reach the report; a flag the report
+        // does not mention is invisible to the person debugging with it.
+        let _env = crate::testenv::lock();
+        let rep = report();
+        for needle in [
+            "theme config",
+            "theme effective",
+            "transparent config",
+            "transparent effective",
+            "clipboard timeout config",
+            "clipboard timeout effective",
+            "theme background",
+        ] {
+            assert!(
+                rep.contains(needle),
+                "report must include {needle:?}:\n{rep}"
+            );
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! code paths (config loading, search, pass/git wrappers) that the UI uses.
 
 pub mod app;
+pub mod cli;
 pub mod config;
 pub mod diagnose;
 pub mod event_loop;

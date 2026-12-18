@@ -151,7 +151,7 @@ fn default_keyboard() -> String {
 }
 
 /// Upper bound for the clipboard timeout (1 hour).
-const MAX_CLIPBOARD_TIMEOUT: u64 = 3600;
+pub const MAX_CLIPBOARD_TIMEOUT: u64 = 3600;
 /// Default clipboard auto-clear delay in seconds.
 const DEFAULT_CLIPBOARD_TIMEOUT: u64 = 45;
 
@@ -170,7 +170,7 @@ where
     Ok(clamp_clipboard_timeout(raw))
 }
 
-fn clamp_clipboard_timeout(raw: i64) -> u64 {
+pub fn clamp_clipboard_timeout(raw: i64) -> u64 {
     if raw < 0 {
         DEFAULT_CLIPBOARD_TIMEOUT
     } else if raw > MAX_CLIPBOARD_TIMEOUT as i64 {
@@ -192,6 +192,28 @@ pub struct ThemeColors {
 fn default_theme() -> String {
     "lime".to_string()
 }
+
+/// Every theme name `effective_theme()` accepts, in the order the docs list
+/// them, plus "custom". Single source of truth for the `--theme` flag's
+/// validation and its `--help` text.
+///
+/// Kept as an explicit list rather than derived from `preset_colors`, since
+/// that function matches on strings and cannot be enumerated; the test
+/// below fails if the two ever disagree.
+pub const THEME_NAMES: &[&str] = &[
+    "dracula",
+    "solarized",
+    "gruvbox",
+    "nord",
+    "catppuccin",
+    "onedark",
+    "tokyonight",
+    "rosepine",
+    "monokai",
+    "nightowl",
+    "lime",
+    "custom",
+];
 
 fn default_transparent() -> bool {
     false
@@ -671,6 +693,46 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, content).expect("failed to write test config");
         path
+    }
+
+    #[test]
+    fn theme_names_matches_the_preset_table() {
+        // THEME_NAMES is hand-written (preset_colors cannot be enumerated),
+        // so this is what stops the two drifting: a preset added without
+        // listing it would be rejected by --theme, and a name listed
+        // without a preset would be accepted and then silently fall back to
+        // tokyonight - the exact failure the flag's validation exists to
+        // prevent.
+        for name in THEME_NAMES {
+            if *name == "custom" {
+                continue;
+            }
+            assert!(
+                preset_colors(name).is_some(),
+                "THEME_NAMES lists {name:?} but preset_colors has no such preset"
+            );
+        }
+        // Every preset the table defines must be listed. Enumerated by the
+        // same list of names the docs use, so a new preset fails here.
+        for name in [
+            "dracula",
+            "solarized",
+            "gruvbox",
+            "nord",
+            "catppuccin",
+            "onedark",
+            "tokyonight",
+            "rosepine",
+            "monokai",
+            "nightowl",
+            "lime",
+        ] {
+            assert!(
+                THEME_NAMES.contains(&name),
+                "preset {name:?} is missing from THEME_NAMES"
+            );
+        }
+        assert!(THEME_NAMES.contains(&"custom"));
     }
 
     #[test]

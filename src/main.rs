@@ -41,6 +41,17 @@ where
 }
 
 fn main() -> anyhow::Result<()> {
+    // Validate the flags BEFORE any terminal setup. A bad value must not
+    // leave the user staring at an alternate screen they have to escape,
+    // and it must be reported rather than silently ignored: a misspelled
+    // theme would otherwise show some other theme and read as a bug.
+    if let Err(msg) = mujo::cli::validate() {
+        eprintln!("mujo: {msg}");
+        eprintln!();
+        eprintln!("{}", mujo::cli::usage());
+        std::process::exit(2);
+    }
+
     match classify_args(std::env::args()) {
         CliAction::Diagnose => {
             println!("{}", diagnose::report());
@@ -51,19 +62,7 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         CliAction::Help => {
-            println!("mujo - a TUI front end for pass");
-            println!();
-            println!("Usage: mujo [options]");
-            println!("  -e, --entry <path>    start with a specific entry or folder selected");
-            println!("                        e.g. mujo -e test/foo  or  mujo -e test");
-            println!("  -g, --glyphs <mode>   icon set: nerd, bmp, ascii, auto (default: auto)");
-            println!("  -t, --truecolor <mode>  24-bit colour: true, false, auto (default: auto)");
-            println!("  -k, --keyboard <mode> key platform: mac, linux, auto (default: auto)");
-            println!("  -d, --diagnose        print an environment report and exit");
-            println!("  -v, --version         print the version and exit");
-            println!("  -h, --help            print this help and exit");
-            println!();
-            println!("Key bindings are documented inside the TUI via '?'.");
+            println!("{}", mujo::cli::usage());
             return Ok(());
         }
         CliAction::Run => {}
