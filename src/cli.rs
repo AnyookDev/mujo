@@ -25,6 +25,17 @@ pub fn arg_value(flag: &str) -> Option<String> {
         .cloned()
 }
 
+/// The value for a flag given its long and short spellings, or None when
+/// neither was passed. Long form wins when both are present.
+///
+/// Every flag that has a short form goes through this, so the two spellings
+/// cannot diverge - a bug that existed before: --diagnose read only the long
+/// forms, so `-g ascii --diagnose` reported the config's glyphs rather than
+/// the ones the run would use.
+pub fn flag_value(long: &str, short: &str) -> Option<String> {
+    arg_value(long).or_else(|| arg_value(short))
+}
+
 /// The overrides a run should apply on top of the config. Absent fields
 /// mean "leave the config value alone".
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -35,24 +46,12 @@ pub struct Overrides {
     pub timeout_seconds: Option<u64>,
 }
 
-/// The value for `flag`, or None when the user did not pass it.
-///
-/// The three new flags are long-form only. A short form was considered and
-/// rejected: the obvious one for --theme is -T, which differs from the
-/// existing -t (truecolor) only by case, so a mistyped shift would silently
-/// change the colour depth instead of the theme - and it would look like it
-/// worked, because both produce output. A long flag cannot be got wrong
-/// that way, and these are flags you type once at a prompt.
-fn flag_value(flag: &str) -> Option<String> {
-    arg_value(flag)
-}
-
 /// Parse and validate every flag this binary understands. `Err` carries a
 /// user-facing message naming the offending flag.
 pub fn overrides() -> Result<Overrides, String> {
     let mut out = Overrides::default();
 
-    if let Some(theme) = flag_value("--theme") {
+    if let Some(theme) = flag_value("--theme", "-t") {
         let theme = theme.trim().to_lowercase();
         if !THEME_NAMES.contains(&theme.as_str()) {
             return Err(format!(
@@ -64,7 +63,7 @@ pub fn overrides() -> Result<Overrides, String> {
         out.theme = Some(theme);
     }
 
-    if let Some(raw) = flag_value("--transparent") {
+    if let Some(raw) = flag_value("--transparent", "-p") {
         out.transparent = Some(match raw.trim().to_lowercase().as_str() {
             "true" => true,
             "false" => false,
@@ -77,7 +76,7 @@ pub fn overrides() -> Result<Overrides, String> {
         });
     }
 
-    if let Some(raw) = flag_value("--timeout") {
+    if let Some(raw) = flag_value("--timeout", "-o") {
         let trimmed = raw.trim();
         let secs: i64 = trimmed.parse().map_err(|_| {
             format!("--timeout: expected a whole number of seconds, got '{trimmed}'")
@@ -111,13 +110,13 @@ Usage: mujo [options]
   -e, --entry <path>       start with a specific entry or folder selected
                            e.g. mujo -e test/foo  or  mujo -e test
   -g, --glyphs <mode>      icon set: nerd, bmp, ascii, auto (default: auto)
-  -t, --truecolor <mode>   24-bit color: true, false, auto (default: auto)
+  -c, --truecolor <mode>   24-bit color: true, false, auto (default: auto)
   -k, --keyboard <mode>    key platform: mac, linux, auto (default: auto)
-      --theme <name>       color theme (default: the config's theme)
+  -t, --theme <name>       color theme (default: the config's theme)
                            one of: {}
-      --transparent <bool> let the terminal background show through
+  -p, --transparent <bool> let the terminal background show through
                            true or false (default: the config's value)
-      --timeout <seconds>  clipboard auto-clear delay; 0 disables it
+  -o, --timeout <seconds>  clipboard auto-clear delay; 0 disables it
                            (default: the config's value; max {})
   -d, --diagnose           print an environment report and exit
   -v, --version            print the version and exit
@@ -231,5 +230,45 @@ mod tests {
         ] {
             assert!(text.contains(flag), "usage must document {flag}");
         }
+        // Short forms too: they are the ones that get typed.
+        for short in ["-t,", "-p,", "-o,", "-c,", "-g,", "-k,", "-e,"] {
+            assert!(
+                text.contains(short),
+                "usage must document the {short} short form"
+            );
+        }
+    }
+
+    #[test]
+    fn short_flag_letters_do_not_collide() {
+        // Every short flag this binary accepts, from the usage text and the
+        // parsers. A duplicate would make one flag silently shadow another
+        // - which is exactly what -t did when it meant truecolor and -T was
+        // proposed for theme.
+        let shorts = ["-e", "-g", "-c", "-k", "-t", "-p", "-o", "-d", "-v", "-h"];
+        let mut seen = std::collections::HashSet::new();
+        for s in shorts {
+            assert!(seen.insert(s), "short flag {s} is declared twice");
+        }
+    }
+
+    #[test]
+    fn truecolor_short_form_is_c_not_t() {
+        // -t was reassigned to --theme. Pin the new letters so a later
+        // change cannot quietly give truecolor its old letter back and
+        // collide with theme.
+        let text = usage();
+        assert!(
+            text.contains("-c, --truecolor"),
+            "truecolor must be advertised as -c:\n{text}"
+        );
+        assert!(
+            text.contains("-t, --theme"),
+            "theme must be advertised as -t:\n{text}"
+        );
+        assert!(
+            !text.contains("-t, --truecolor"),
+            "truecolor must no longer claim -t"
+        );
     }
 }

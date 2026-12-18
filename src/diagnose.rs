@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use crate::cli::arg_value;
+use crate::cli::flag_value;
 use crate::config::Config;
 use crate::keys;
 use crate::pass;
@@ -453,11 +453,15 @@ pub fn report() -> String {
     let raw_glyphs = config.display.glyphs.clone();
     let raw_truecolor = config.display.truecolor.clone();
     let raw_keyboard = config.display.keyboard.clone();
-    config.display.glyphs = ui::effective_glyph_mode(arg_value("--glyphs").as_deref(), &raw_glyphs);
+    // Both spellings, via the same helper run_app uses: reading only the
+    // long forms made `-g ascii --diagnose` report the config's glyphs
+    // rather than the ones the run would use.
+    config.display.glyphs =
+        ui::effective_glyph_mode(flag_value("--glyphs", "-g").as_deref(), &raw_glyphs);
     config.display.truecolor =
-        ui::effective_truecolor_mode(arg_value("--truecolor").as_deref(), &raw_truecolor);
+        ui::effective_truecolor_mode(flag_value("--truecolor", "-c").as_deref(), &raw_truecolor);
     config.display.keyboard =
-        keys::effective_keyboard_mode(arg_value("--keyboard").as_deref(), &raw_keyboard);
+        keys::effective_keyboard_mode(flag_value("--keyboard", "-k").as_deref(), &raw_keyboard);
 
     // Theme, transparency and clipboard timeout have no env layer: the flag
     // overrides the config directly, matching run_app. The raw values are
