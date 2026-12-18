@@ -570,16 +570,14 @@ pub fn report() -> String {
 
     // Theme, transparency and clipboard timeout. The "config" lines show
     // what the file held; the "effective" lines what this run will use, so
-    // a --theme/--transparent/--timeout override is visible as the
-    // difference between them.
+    // a --theme/--transparent/--timeout override reads as the difference
+    // between them - the same convention the glyphs/truecolor/keyboard
+    // pairs above use, with no extra annotation. An "(overridden)" marker
+    // was tried on the theme line only and removed: the pair already says
+    // it, and annotating one setting out of six needed explaining.
     let theme = config.effective_theme();
-    let theme_effective = if config.colors.theme.eq_ignore_ascii_case(&raw_theme) {
-        config.colors.theme.clone()
-    } else {
-        format!("{} (overridden)", config.colors.theme)
-    };
     entries.push(field("theme config", &raw_theme));
-    entries.push(field("theme effective", &theme_effective));
+    entries.push(field("theme effective", &config.colors.theme));
     entries.push(field("transparent config", &raw_transparent.to_string()));
     entries.push(field(
         "transparent effective",
@@ -1042,6 +1040,24 @@ mod tests {
         let rep = report();
         assert_eq!(field_value(&rep, "ssh"), "no");
         assert!(!field_value(&rep, "nerd fonts").contains("not probed"));
+    }
+
+    #[test]
+    fn theme_lines_carry_no_annotation() {
+        // The pair already shows an override as the difference between the
+        // two lines, as every other setting does. An "(overridden)" marker
+        // existed on this line alone and was removed as inconsistent: it
+        // annotated one setting out of six, for a reason the output did not
+        // explain. Pin its absence so it cannot creep back.
+        let _guard = EnvGuard::set(&[("SSH_CONNECTION", None), ("SSH_TTY", None)]);
+        let rep = report();
+        for label in ["theme config", "theme effective"] {
+            let value = field_value(&rep, label);
+            assert!(
+                !value.contains("overridden"),
+                "{label} must not be annotated: {value:?}"
+            );
+        }
     }
 
     #[test]
