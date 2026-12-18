@@ -219,6 +219,39 @@ tampered release.
 
 See [Build](#build) for toolchain prerequisites.
 
+## Command line
+
+`mujo --help` prints this list. Every option overrides `config.toml` for that
+run only — nothing is written back, so a flag is a way to try a setting without
+editing the file.
+
+| Option | |
+| --- | --- |
+| `-e, --entry <path>` | start with an entry or folder selected, e.g. `mujo -e work/github` |
+| `-g, --glyphs <mode>` | icon set: `nerd`, `bmp`, `ascii`, `auto` |
+| `-c, --truecolor <mode>` | 24-bit color: `true`, `false`, `auto` |
+| `-k, --keyboard <mode>` | chord advertising: `mac`, `linux`, `auto` |
+| `-t, --theme <name>` | color theme: `dracula`, `solarized`, `gruvbox`, `nord`, `catppuccin`, `onedark`, `tokyonight`, `rosepine`, `monokai`, `nightowl`, `lime`, `custom` |
+| `-p, --transparent <bool>` | let the terminal background show through: `true`, `false` |
+| `-o, --timeout <seconds>` | clipboard auto-clear delay; `0` disables it (max 3600) |
+| `-d, --diagnose` | print an environment report and exit |
+| `-v, --version` | print the version and exit |
+| `-h, --help` | print this help and exit |
+
+Values are validated: an unknown theme or a malformed boolean prints the valid
+choices and exits rather than silently falling back to a default, so a typo is
+reported rather than showing you the wrong thing.
+
+Three of these have environment equivalents that take precedence over the
+config and are overridden by the flag: `MUJO_GLYPHS`, `MUJO_TRUECOLOR` and
+`MUJO_KEYBOARD`. Each also accepts an `LC_`-prefixed alias
+(`LC_MUJO_GLYPHS`, ...), which matters over ssh — `sshd` forwards `LANG LC_*`
+by default, so the alias reaches the remote with no server-side configuration.
+
+`--theme`, `--transparent` and `--timeout` have no environment equivalent: they
+exist for trying a value against the config, and the env vars exist for
+carrying a *terminal* capability across a connection.
+
 ## Build
 
 Requires a Rust toolchain (`rustup` is the easy route) plus:
@@ -321,7 +354,7 @@ Press `?` or `Ctrl+/` in the app for the full list, grouped by mode.
 | `gpg: Inappropriate ioctl for device` | `GPG_TTY` unset or not exported | add it to your shell rc |
 | `gpg: error getting version from 'scdaemon'` | `scdaemon` not installed; only matters with a card | `apt install scdaemon` |
 | `pass` prompts but mujo doesn't | different terminal | run mujo in the terminal you tested `pass` in |
-| folders are missing after cloning the store | git does not track empty directories; mujo writes a `.gitkeep` when it creates a folder (and during `pass git init`) so folders survive a clone | the source store predates that — commit `.gitkeep` files there, push, and re-clone |
+| folders are missing after cloning the store | git does not track empty directories; mujo writes a `.gitkeep` when it creates a folder, moves an empty one, or runs `pass git init`, so folders survive a clone | the source store predates that — commit `.gitkeep` files there, push, and re-clone |
 | `mujo` not found after `install` | `~/.local/bin` not on `PATH` | add it to your shell rc |
 | `c`, `t` or `u` says copied over SSH, but nothing pastes | inside tmux, `set-clipboard` is `external` (the default), so tmux drops the copy; or the terminal doesn't accept OSC 52 | in `~/.tmux.conf`, `set -g set-clipboard on` and `set -g focus-events on`, then reload tmux and detach/reattach |
 | icons show as empty boxes | `glyphs` is set to `nerd` but the terminal isn't using a Nerd Font — or you are over SSH and the remote has none | see [Fonts](#fonts); check `mujo --diagnose` |
