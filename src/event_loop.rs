@@ -242,6 +242,24 @@ fn handle_mouse_event(
             // The user must answer with the keyboard (y/n/Esc) first.
             return Ok(());
         }
+        models::AppMode::ConfirmDelete => {
+            // A pending y/n prompt is modal, for the same reason as the
+            // other confirmations above: the prompt names a target that was
+            // fixed when it was raised, so letting a click move the tree
+            // selection would leave the sentence describing one entry while
+            // the highlight - and any later keyboard action - points at
+            // another. That is how the delete flow could abandon its own
+            // deletion. AddFolder/Move are modal for the same reason: their
+            // prompts commit relative to the selection, which a click must
+            // not be able to change underneath them.
+            return Ok(());
+        }
+        models::AppMode::AddFolder | models::AppMode::Move => {
+            // Both prompts are typed into and commit against the selection
+            // (Move reads it directly), so a click must not move the tree
+            // selection out from under a half-typed name or destination.
+            return Ok(());
+        }
         models::AppMode::Help => {
             // The full-screen help view is modal like the setup prompts:
             // ignore mouse input so a click cannot mutate the tree
@@ -420,4 +438,135 @@ fn handle_context_menu_keys(app: &mut App, code: crossterm::event::KeyCode) -> a
         _ => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyModifiers, MouseEvent};
+    use models::AppMode;
+    use ratatui::layout::Rect;
+
+    fn mouse_down(x: u16, y: u16) -> MouseEvent {
+        MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    /// A tree row's screen position for the default 80x24 layout: the
+    /// search box takes 3 rows, so the first entry sits on row 4 inside
+    /// the tree pane that starts at row 3.
+    const TREE_ROW_1: u16 = 4;
+    const TREE_COL: u16 = 5;
+
+    fn size() -> Rect {
+        Rect::new(0, 0, 80, 24)
+    }
+
+    #[test]
+    fn test_click_moves_selection_in_normal_mode() {
+        // Baseline: the click handling the modal arms below suppress does
+        // move the selection when no prompt is pending.
+        let mut app = crate::handlers::app_with_entries(&["one", "two", "three"]);
+        assert_eq!(app.selected, 0);
+
+        handle_mouse_event(&mut app, mouse_down(TREE_COL, TREE_ROW_1 + 1), size()).unwrap();
+        assert_eq!(
+            app.selected, 1,
+            "a plain click must move the tree selection"
+        );
+    }
+
+    #[test]
+    fn test_confirm_delete_ignores_clicks() {
+        let mut app = crate::handlers::app_with_entries(&["one", "two", "three"]);
+        app.selected = 0;
+        app.entry_to_delete = Some(0);
+        app.mode = AppMode::ConfirmDelete;
+
+        handle_mouse_event(&mut app, mouse_down(TREE_COL, TREE_ROW_1 + 1), size()).unwrap();
+
+        assert_eq!(
+            app.selected, 0,
+            "a click must not move the selection away from the entry a delete prompt names"
+        );
+        assert_eq!(
+            app.mode,
+            AppMode::ConfirmDelete,
+            "the prompt must survive a click so y/n can still answer it"
+        );
+        assert_eq!(
+            app.entry_to_delete,
+            Some(0),
+            "the pending delete target must not be changed by a click"
+        );
+    }
+
+    #[test]
+    fn test_confirm_delete_ignores_right_click_and_scroll() {
+        let mut app = crate::handlers::app_with_entries(&["one", "two", "three"]);
+        app.selected = 0;
+        app.entry_to_delete = Some(0);
+        app.mode = AppMode::ConfirmDelete;
+
+        let right = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Right),
+            column: TREE_COL,
+            row: TREE_ROW_1 + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(&mut app, right, size()).unwrap();
+        assert_eq!(app.selected, 0);
+        assert!(
+            app.context_menu.is_none(),
+            "a right click must not open a context menu over a pending delete prompt"
+        );
+
+        let scroll = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: TREE_COL,
+            row: TREE_ROW_1,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(&mut app, scroll, size()).unwrap();
+        assert_eq!(
+            app.selected, 0,
+            "scrolling must not move the selection either"
+        );
+        assert_eq!(app.mode, AppMode::ConfirmDelete);
+    }
+
+    #[test]
+    fn test_move_prompt_ignores_clicks() {
+        // Move commits relative to the selection, so a click must not move
+        // it out from under a half-typed destination.
+        let mut app = crate::handlers::app_with_entries(&["one", "two", "three"]);
+        app.selected = 0;
+        app.move_source = Some("one".to_string());
+        app.mode = AppMode::Move;
+
+        handle_mouse_event(&mut app, mouse_down(TREE_COL, TREE_ROW_1 + 1), size()).unwrap();
+
+        assert_eq!(
+            app.selected, 0,
+            "the move source must not change under the prompt"
+        );
+        assert_eq!(app.mode, AppMode::Move);
+    }
+
+    #[test]
+    fn test_add_folder_prompt_ignores_clicks() {
+        let mut app = crate::handlers::app_with_entries(&["one", "two", "three"]);
+        app.mode = AppMode::AddFolder;
+        app.command_buffer = "half/typed".to_string();
+
+        handle_mouse_event(&mut app, mouse_down(TREE_COL, TREE_ROW_1 + 1), size()).unwrap();
+
+        assert_eq!(app.selected, 0);
+        assert_eq!(app.mode, AppMode::AddFolder);
+        assert_eq!(app.command_buffer, "half/typed");
+    }
 }
