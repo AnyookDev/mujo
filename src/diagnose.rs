@@ -497,12 +497,7 @@ pub fn report() -> String {
     entries.push(field("TERM", &env_or_dash("TERM")));
     entries.push(field("COLORTERM", &env_or_dash("COLORTERM")));
 
-    let ssh =
-        if std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some() {
-            "yes"
-        } else {
-            "no"
-        };
+    let ssh = if is_ssh() { "yes" } else { "no" };
     entries.push(field("ssh", ssh));
 
     let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
@@ -642,13 +637,26 @@ pub fn report() -> String {
         probe,
     ));
 
-    let fonts = nerd_fonts();
-    let fonts_value = if fonts.is_empty() {
-        "none found".to_string()
+    // Over ssh, the fonts that matter are on the CLIENT, which this machine
+    // cannot see, and glyph auto-detection never consults the local fonts
+    // either (see ui::glyphs::auto_glyphs, which returns bmp before the font
+    // check when SSH is set). Printing "none found" here would therefore
+    // read as "nerd glyphs are impossible" when it means "this check does
+    // not apply to you" - so the probe is skipped and the line says why.
+    if is_ssh() {
+        entries.push(field(
+            "nerd fonts",
+            "not probed (ssh session; glyphs render on the client)",
+        ));
     } else {
-        fonts.join(", ")
-    };
-    entries.push(field("nerd fonts", &fonts_value));
+        let fonts = nerd_fonts();
+        let fonts_value = if fonts.is_empty() {
+            "none found".to_string()
+        } else {
+            fonts.join(", ")
+        };
+        entries.push(field("nerd fonts", &fonts_value));
+    }
 
     render(&entries)
 }
@@ -766,6 +774,15 @@ where
     found.sort();
     found.truncate(5);
     found
+}
+
+/// True when mujo is running under ssh (SSH_CONNECTION or SSH_TTY set).
+///
+/// Single source of truth for the report's "ssh" line and for the decision
+/// to skip the Nerd Font probe, so the two can never disagree about which
+/// machine is being described.
+pub fn is_ssh() -> bool {
+    std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some()
 }
 
 /// Detect installed Nerd Fonts, for the report's "nerd fonts" line.
@@ -973,6 +990,58 @@ mod tests {
                 "HackNerdFontMono",
             ]
         );
+    }
+
+    #[test]
+    fn nerd_fonts_line_is_not_probed_over_ssh() {
+        // Over ssh the probe cannot see the fonts that matter (they are on
+        // the client), and glyph auto-detection does not consult it either.
+        // Printing "none found" would read as "nerd glyphs are impossible"
+        // rather than "this check does not apply".
+        let _guard = EnvGuard::set(&[
+            ("SSH_CONNECTION", Some("10.0.0.1 1234 10.0.0.2 22")),
+            ("SSH_TTY", None),
+        ]);
+        let rep = report();
+        let value = field_value(&rep, "nerd fonts");
+        assert!(
+            value.contains("not probed"),
+            "an ssh report must not claim a font scan: {value:?}"
+        );
+        assert!(
+            !value.contains("none found"),
+            "an ssh report must not report the client's fonts as absent: {value:?}"
+        );
+    }
+
+    #[test]
+    fn nerd_fonts_line_is_probed_without_ssh() {
+        // The local case still reports the scan, so local debugging works.
+        let _guard = EnvGuard::set(&[("SSH_CONNECTION", None), ("SSH_TTY", None)]);
+        let rep = report();
+        let value = field_value(&rep, "nerd fonts");
+        assert!(
+            !value.contains("not probed"),
+            "a local report must still probe: {value:?}"
+        );
+    }
+
+    #[test]
+    fn ssh_line_and_font_probe_agree() {
+        // Both come from is_ssh(), so the report cannot say "ssh: yes" and
+        // then probe as if local (or the reverse).
+        let _guard = EnvGuard::set(&[
+            ("SSH_CONNECTION", Some("10.0.0.1 1234 10.0.0.2 22")),
+            ("SSH_TTY", None),
+        ]);
+        let rep = report();
+        assert_eq!(field_value(&rep, "ssh"), "yes");
+        assert!(field_value(&rep, "nerd fonts").contains("not probed"));
+
+        std::env::remove_var("SSH_CONNECTION");
+        let rep = report();
+        assert_eq!(field_value(&rep, "ssh"), "no");
+        assert!(!field_value(&rep, "nerd fonts").contains("not probed"));
     }
 
     #[test]

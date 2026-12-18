@@ -96,7 +96,7 @@ fn auto_glyphs() -> Glyphs {
     if cjk_locale() {
         return GLYPHS_ASCII;
     }
-    if std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some() {
+    if crate::diagnose::is_ssh() {
         return GLYPHS_BMP;
     }
     if !crate::diagnose::nerd_fonts().is_empty() {
