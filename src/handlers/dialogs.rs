@@ -294,12 +294,17 @@ fn commit_move(app: &mut App) {
     }
 
     let dest_path = store_path.join(&dest);
+    // Whether the destination is an existing directory, decided BEFORE the
+    // move runs: `is_dest_dir` is what pass mv needs, and it is also what
+    // tells us a folder (rather than a file) was moved afterwards.
     let is_dest_dir = dest_path.is_dir();
 
     if let Err(e) = PassCommand::mv(&source, &dest, is_dest_dir) {
         app.message = Some((format!("Move failed: {}", e), Instant::now()));
     } else {
-        let final_dest = if is_dest_dir {
+        // A moved folder lands at dest/<name> when dest was an existing
+        // directory, and at dest itself otherwise.
+        let moved_path = if is_dest_dir {
             format!(
                 "{}/{}",
                 dest,
@@ -311,7 +316,19 @@ fn commit_move(app: &mut App) {
         } else {
             dest.clone()
         };
-        app.message = Some((format!("Moved {} → {}", source, final_dest), Instant::now()));
+
+        // pass mv cannot commit a folder holding no tracked files (git
+        // cannot track an empty directory), so the move would be invisible
+        // in the git pane and absent from a push. Record it here. Only for
+        // folders: a moved .gpg file is trackable, so pass already
+        // committed it.
+        if store_path.join(&moved_path).is_dir() {
+            if let Err(e) = app.commit_folder_move_if_untracked(&source, &moved_path) {
+                app.message = Some((format!("Git commit failed: {}", e), Instant::now()));
+            }
+        }
+
+        app.message = Some((format!("Moved {} → {}", source, moved_path), Instant::now()));
         let _ = app.reload_entries();
     }
 

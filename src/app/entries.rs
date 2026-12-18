@@ -111,6 +111,62 @@ impl App {
         Ok(())
     }
 
+    /// Commit a folder move that `pass mv` left uncommitted.
+    ///
+    /// `pass mv` commits through git_add_file, which stages the path it
+    /// moved and then commits - but git cannot track a directory, empty or
+    /// otherwise, without a file inside it. Moving a folder that is empty
+    /// therefore renames it on disk and stages nothing, so no commit is made
+    /// and the move never reaches the git pane or a push. Only the empty
+    /// case is affected: a moved .gpg file is itself trackable, so pass
+    /// commits that even when its parent folder is untracked.
+    ///
+    /// Called only after a successful folder move in a git store. Seeds the
+    /// destination with the same .gitkeep create_folder uses (git cannot
+    /// track an empty directory, so there is no other way to record it),
+    /// stages it, and commits. A folder that already has tracked content is
+    /// left alone - that move was already committed by pass mv - so the
+    /// common case is a no-op and no empty commit is ever attempted.
+    ///
+    /// Returns an error only when staging or committing actually fails; the
+    /// caller reports it without failing the move, which already succeeded.
+    pub fn commit_folder_move_if_untracked(&mut self, source: &str, dest: &str) -> Result<()> {
+        if !self.git_is_initialized() {
+            return Ok(());
+        }
+
+        // Already committed by pass mv: the destination has tracked content.
+        // Checking tracked files (not `status --porcelain`) is what
+        // distinguishes "git knows about this folder" from "nothing to
+        // stage": an empty folder reads as clean either way, and only
+        // ls-files tells them apart.
+        let tracked = self.git_cmd(&["ls-files", "--", dest])?;
+        if !tracked.trim().is_empty() {
+            return Ok(());
+        }
+
+        // The folder exists but git has nothing under it - git cannot track
+        // a directory with no files, so seed the marker create_folder uses.
+        // Without this, `git add <dir>` stages nothing and the commit would
+        // have nothing to record.
+        let dest_dir = self.store_path.join(dest);
+        if !dest_dir.is_dir() {
+            return Ok(());
+        }
+        let _ = std::fs::write(dest_dir.join(".gitkeep"), "");
+
+        let _ = self.git_cmd(&["add", "--", dest]);
+        let pending = self
+            .git_cmd(&["status", "--porcelain", "--", dest])
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if pending {
+            self.commit_staged(&format!("Rename {} to {}.", source, dest))?;
+        }
+
+        Ok(())
+    }
+
     pub fn load_entries(&mut self) -> Result<()> {
         self.entries.clear();
 
@@ -361,6 +417,164 @@ mod tests {
         let mut app = App::new().expect("app");
         app.tui_active = tui_active;
         app
+    }
+
+    /// A store in a real git repo with a committed baseline. Holds the
+    /// TempDir and the EnvGuard so both outlive the test body: dropping the
+    /// guard early would release the env lock mid-test, and dropping the
+    /// dir would delete the store out from under the assertions.
+    struct GitStore {
+        app: App,
+        _env: EnvGuard,
+        _dir: tempfile::TempDir,
+    }
+
+    fn git_store_app() -> GitStore {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let home = dir.path().to_str().unwrap().to_string();
+        let env = EnvGuard::set(&[
+            ("PASSWORD_STORE_DIR", Some(home.as_str())),
+            ("HOME", Some(home.as_str())),
+            ("XDG_CONFIG_HOME", None),
+        ]);
+        let mut app = App::new().expect("app");
+        app.tui_active = false;
+        let store = app.store_path.clone();
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&store)
+                .output()
+                .expect("git");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.com"]);
+        run(&["commit", "--allow-empty", "-m", "Initial commit"]);
+        GitStore {
+            app,
+            _env: env,
+            _dir: dir,
+        }
+    }
+
+    fn commit_count(app: &App) -> usize {
+        let out = Command::new("git")
+            .args(["rev-list", "--count", "HEAD"])
+            .current_dir(&app.store_path)
+            .output()
+            .expect("git");
+        String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+    }
+
+    fn tracked_files(app: &App) -> String {
+        let out = Command::new("git")
+            .args(["ls-files"])
+            .current_dir(&app.store_path)
+            .output()
+            .expect("git");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    }
+
+    #[test]
+    fn folder_move_of_empty_folder_gets_committed() {
+        // The bug this guards: an empty folder has no trackable content, so
+        // pass mv renames it on disk and commits nothing - the move was
+        // invisible in the git pane and absent from a push.
+        let mut store = git_store_app();
+        std::fs::create_dir_all(store.app.store_path.join("emptyfolder")).unwrap();
+        // Untracked and empty, as a folder left behind by removing its last
+        // entry (or created before the store was a repo) would be.
+        let before = commit_count(&store.app);
+
+        // pass mv has already renamed the directory by the time the helper
+        // runs, so simulate that rename before calling it.
+        std::fs::rename(
+            store.app.store_path.join("emptyfolder"),
+            store.app.store_path.join("renamedfolder"),
+        )
+        .unwrap();
+
+        store
+            .app
+            .commit_folder_move_if_untracked("emptyfolder", "renamedfolder")
+            .expect("commit");
+
+        assert_eq!(
+            commit_count(&store.app),
+            before + 1,
+            "the folder move must be recorded as a commit"
+        );
+        assert!(
+            tracked_files(&store.app).contains("renamedfolder/.gitkeep"),
+            "the empty folder needs a .gitkeep to be trackable: {}",
+            tracked_files(&store.app)
+        );
+    }
+
+    #[test]
+    fn folder_move_with_tracked_content_is_not_recommitted() {
+        // pass mv already commits a folder holding tracked files; the
+        // helper must not add a second commit on top.
+        let mut store = git_store_app();
+        std::fs::create_dir_all(store.app.store_path.join("fullfolder")).unwrap();
+        std::fs::write(store.app.store_path.join("fullfolder/entry.gpg"), "x").unwrap();
+        let out = Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(&store.app.store_path)
+            .output()
+            .expect("git");
+        assert!(out.status.success());
+        let out = Command::new("git")
+            .args(["commit", "-m", "baseline"])
+            .current_dir(&store.app.store_path)
+            .output()
+            .expect("git");
+        assert!(out.status.success());
+        let before = commit_count(&store.app);
+
+        store
+            .app
+            .commit_folder_move_if_untracked("fullfolder", "fullfolder")
+            .expect("commit");
+
+        assert_eq!(
+            commit_count(&store.app),
+            before,
+            "an already-committed folder must not get a second commit"
+        );
+    }
+
+    #[test]
+    fn folder_move_commit_is_skipped_without_git() {
+        // No repo: the helper must be a silent no-op, not an error.
+        let mut app = temp_app(false);
+        std::fs::create_dir_all(app.store_path.join("plain")).unwrap();
+
+        app.commit_folder_move_if_untracked("plain", "plain")
+            .expect("no-op without git");
+    }
+
+    #[test]
+    fn folder_move_commit_ignores_a_missing_destination() {
+        // A path that is not a directory (or does not exist) must not be
+        // seeded with a .gitkeep.
+        let mut store = git_store_app();
+        let before = commit_count(&store.app);
+
+        store
+            .app
+            .commit_folder_move_if_untracked("gone", "gone")
+            .expect("no-op for a missing dir");
+
+        assert_eq!(commit_count(&store.app), before);
+        assert!(!store.app.store_path.join("gone/.gitkeep").exists());
     }
 
     #[test]
