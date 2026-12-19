@@ -190,7 +190,7 @@ pub struct ThemeColors {
 }
 
 fn default_theme() -> String {
-    "lime".to_string()
+    "dracula".to_string()
 }
 
 /// Every theme name `effective_theme()` accepts, in the order the docs list
@@ -798,7 +798,7 @@ remote_url = "git@github.com:user/repo.git"
             default_custom_charset()
         );
 
-        assert_eq!(config.colors.theme, "lime");
+        assert_eq!(config.colors.theme, "dracula");
         assert!(!config.colors.transparent);
         assert!(config.colors.foreground.is_empty());
         assert!(config.colors.secondary.is_empty());
@@ -810,15 +810,15 @@ remote_url = "git@github.com:user/repo.git"
 
         // With no custom colors, the default preset is used.
         let theme = config.effective_theme();
-        let lime = preset_colors("lime").unwrap();
-        assert_eq!(theme.foreground, lime.foreground);
-        assert_eq!(theme.accent, lime.accent);
+        let dracula = preset_colors("dracula").unwrap();
+        assert_eq!(theme.foreground, dracula.foreground);
+        assert_eq!(theme.accent, dracula.accent);
         // With transparent defaulting to false, the preset background hex
         // survives.
-        assert_eq!(theme.background, "#2A2A2A");
+        assert_eq!(theme.background, "#282A36");
         assert_eq!(
             config.parse_color(&theme.background),
-            Color::Rgb(0x2A, 0x2A, 0x2A)
+            Color::Rgb(0x28, 0x2A, 0x36)
         );
     }
 
@@ -891,13 +891,13 @@ accent = "#654321"
         assert!(path.exists(), "a missing config file should be created");
 
         assert_eq!(config.password_generation.default_length, default_length());
-        assert_eq!(config.colors.theme, "lime");
+        assert_eq!(config.colors.theme, "dracula");
         assert!(!config.colors.transparent);
         assert!(config.git.remote_url.is_empty());
 
         // The created file must itself be parseable.
         let reloaded = Config::load_or_create(&path).unwrap();
-        assert_eq!(reloaded.colors.theme, "lime");
+        assert_eq!(reloaded.colors.theme, "dracula");
         assert_eq!(
             reloaded.password_generation.default_length,
             default_length()
@@ -1184,7 +1184,7 @@ proxy = "socks5h://127.0.0.1:9050"
         // that path.
         let config = Config::load().unwrap();
         assert_eq!(config.password_generation.default_length, default_length());
-        assert_eq!(config.colors.theme, "lime");
+        assert_eq!(config.colors.theme, "dracula");
         assert!(missing.exists(), "load must create the MUJO_CONFIG file");
     }
 

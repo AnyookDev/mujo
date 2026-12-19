@@ -19,21 +19,23 @@ fn test_config_reload() {
     let config = Config::load_or_create(&path).expect("default config should load");
     assert!(path.exists(), "a default config.toml should be created");
     let theme = config.effective_theme();
-    assert_eq!(theme.accent, "#C7F542", "default theme should be lime");
+    assert_eq!(theme.accent, "#BD93F9", "default theme should be dracula");
     // transparent defaults to false, so the preset hex background is kept.
-    assert_eq!(theme.background, "#2A2A2A");
+    assert_eq!(theme.background, "#282A36");
 
-    // Modify config.toml externally: switch the theme to dracula.
-    std::fs::write(&path, "[colors]\ntheme = \"dracula\"\n").expect("write dracula config");
+    // Modify config.toml externally: switch the theme to nord. Deliberately
+    // NOT the default (dracula): writing the default would leave this test
+    // passing whether or not the reload read the file at all.
+    std::fs::write(&path, "[colors]\ntheme = \"nord\"\n").expect("write nord config");
 
     // Trigger the reload (the same call App::reload_config makes) and
     // verify the resolved theme changed.
     let reloaded = Config::load_or_create(&path).expect("reloaded config should parse");
     let theme = reloaded.effective_theme();
-    assert_eq!(theme.foreground, "#F8F8F2");
-    assert_eq!(theme.secondary, "#6272A4");
-    assert_eq!(theme.accent, "#BD93F9");
-    assert_eq!(theme.background, "#282A36");
+    assert_eq!(theme.foreground, "#D8DEE9");
+    assert_eq!(theme.secondary, "#4C566A");
+    assert_eq!(theme.accent, "#88C0D0");
+    assert_eq!(theme.background, "#2E3440");
 
     // The reload path also persists TUI-side changes (e.g. the git remote
     // URL) back to config.toml. save() writes to Config::config_path()
@@ -51,5 +53,6 @@ fn test_config_reload() {
     );
     let persisted = Config::load_or_create(&saved_path).expect("reload after save");
     assert_eq!(persisted.git.remote_url, "git@github.com:user/repo.git");
-    assert_eq!(persisted.effective_theme().accent, "#BD93F9");
+    // The nord theme selected above round-tripped through save() too.
+    assert_eq!(persisted.effective_theme().accent, "#88C0D0");
 }
