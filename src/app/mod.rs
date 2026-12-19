@@ -134,12 +134,16 @@ pub struct App {
     /// When the last character was added to jump_buf. None when the buffer
     /// is empty.
     pub jump_at: Option<Instant>,
-    /// When a confirm prompt last refused input (a key outside its
+    /// When a modal prompt last refused input (a key outside its
     /// keybindings, or a click). Set by the refusal paths, cleared by
-    /// update() after ATTENTION_TTL. While it is live the prompt renders
-    /// reversed, so a user who reached the prompt by accident - or who is
-    /// clicking and pressing keys that do nothing - gets a visible reason
-    /// why nothing responds.
+    /// update() after ATTENTION_TTL. While it is live the prompt renders in
+    /// the accent colour, so a user who is clicking and pressing keys that
+    /// do nothing gets a visible reason why nothing responds - which is how
+    /// they notice they are inside a prompt they reached by accident.
+    ///
+    /// Deliberately NOT armed when a prompt is first raised: the prompt
+    /// appearing is already the news, and pulsing there flashed on every
+    /// ordinary delete or move that the user meant to start.
     pub attention: Option<Instant>,
 }
 
@@ -150,8 +154,8 @@ pub struct App {
 pub const PULL_CONFIRM_SENTENCE: &str = "Pull would merge - continue? ";
 pub const JUMP_TIMEOUT: Duration = Duration::from_millis(800);
 
-/// How long a refused input leaves the confirm prompt reversed. Long enough
-/// to be caught by peripheral vision, short enough that it reads as a
+/// How long a refused input leaves the prompt in the accent colour. Long
+/// enough to be caught by peripheral vision, short enough that it reads as a
 /// response to the keypress rather than as a state the prompt is stuck in.
 pub const ATTENTION_TTL: Duration = Duration::from_millis(600);
 
@@ -275,17 +279,16 @@ impl App {
     }
 
     /// Arm the attention pulse on the current modal prompt. Called when
-    /// input is refused, and when a prompt is first raised, so both an
-    /// accidental entry and a frustrated click produce the same visible
-    /// response. A no-op outside the modal prompts, so callers do not have
-    /// to guard the call themselves.
+    /// input is refused, so a click or a key the prompt has no use for
+    /// produces a visible response instead of silence. A no-op outside the
+    /// modal prompts, so callers do not have to guard the call themselves.
     pub fn pulse_prompt(&mut self) {
         if self.mode.is_modal_prompt() {
             self.attention = Some(Instant::now());
         }
     }
 
-    /// True while the current prompt should render reversed.
+    /// True while the current prompt should render in the accent colour.
     pub fn attention_active(&self) -> bool {
         self.attention.is_some()
     }
@@ -299,7 +302,7 @@ impl App {
         let now = Instant::now();
 
         // A refused input pulses the prompt; drop the pulse once its TTL
-        // has passed so the reversal is transient, not a stuck state.
+        // has passed so the recolour is transient, not a stuck state.
         if let Some(at) = self.attention {
             if now.duration_since(at) > ATTENTION_TTL {
                 self.attention = None;

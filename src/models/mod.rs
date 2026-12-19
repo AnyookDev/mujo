@@ -46,7 +46,8 @@ impl AppMode {
     /// for something and must answer it (y/n/Esc, or by typing and pressing
     /// Enter/Esc). Everywhere else in these modes is refused, so the status
     /// bar pulses the prompt when a click or an unusable key is turned away,
-    /// letting a user who arrived by accident see why nothing responds.
+    /// letting a user who is pressing keys that do nothing see that the bar
+    /// is waiting for an answer rather than broken.
     ///
     /// Two families, and the pulse covers both:
     /// - the y/n confirmations, answered with a single key;

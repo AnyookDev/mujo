@@ -576,9 +576,10 @@ pub(crate) fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
         }
     }
 
-    // A refused input (or the prompt appearing) highlights the prompt for a
-    // moment, so a user who is clicking and pressing keys that do nothing
-    // sees that the bar is waiting for an answer.
+    // A refused input highlights the prompt for a moment, so a user who is
+    // clicking and pressing keys that do nothing sees that the bar is
+    // waiting for an answer. The prompt appearing does NOT pulse: that is
+    // already the news, and it would flash on every deliberate delete.
     //
     // The highlight REPLACES the spans' colours rather than inverting them.
     // The prompt is built from three colours by design - the sentence in the
@@ -589,12 +590,6 @@ pub(crate) fn draw_status_bar(f: &mut Frame, app: &App, area: Rect) {
     //
     // No bold: the colour change alone is a strong enough signal, and bold
     // reads as too heavy in a two-row status bar.
-    //
-    // Reversal is the mechanism for the unset-background case because it
-    // needs no terminal support to speak of: it is a core SGR attribute, so
-    // it renders identically in every terminal, under tmux, and over SSH -
-    // unlike a bell or a blink, which are per-terminal settings. Because the
-    // style is uniform, there is only one colour pair to get right.
     if app.attention_active() {
         let highlight = attention_style(primary, bg);
         for unit in &mut units {
@@ -674,9 +669,6 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
-    /// True when any cell on the row containing `needle` carries the
-    /// attention highlight (the accent as a background, or REVERSED when
-    /// the theme leaves the background unset).
     /// True when the text of `needle` renders in `accent`, which is what the
     /// attention highlight does: it turns the prompt's foreground to the
     /// accent and leaves the background alone.

@@ -67,14 +67,6 @@ pub fn run_app() -> anyhow::Result<()> {
         let size = terminal.size()?;
         terminal.draw(|f| ui::draw(f, &mut app))?;
 
-        // Pulse a prompt as it is raised, whatever raised it. Doing it here
-        // rather than at each `mode = Confirm*` site means a new prompt
-        // cannot be added without getting the pulse: there are five raising
-        // sites across the editor, menu, git and delete flows, and a missed
-        // one would be silent. Detecting the transition needs the previous
-        // mode, so this is the one place that sees every change.
-        let mode_before = app.mode;
-
         let timeout = tick_rate
             .checked_sub(last_tick.elapsed())
             .unwrap_or_else(|| Duration::from_secs(0));
@@ -94,16 +86,6 @@ pub fn run_app() -> anyhow::Result<()> {
                 }
                 _ => {}
             }
-        }
-
-        // Only pulse when ARRIVING at a prompt from outside one. Moving
-        // between prompts is a step within a flow the user is already in -
-        // Move staging a ConfirmMove, or backing out of it - and alerting
-        // again there is noise: they know where they are, they just put
-        // themselves there deliberately. The refusal paths still re-arm the
-        // pulse on any rejected input, which is the case that needs it.
-        if arrived_at_prompt(mode_before, app.mode) {
-            app.pulse_prompt();
         }
 
         // A tty-handoff subcommand (push/pull/fetch) left and re-entered
@@ -126,17 +108,6 @@ pub fn run_app() -> anyhow::Result<()> {
         }
     }
     Ok(())
-}
-
-/// True when a mode change means the user has ARRIVED at a modal prompt
-/// from outside one, which is the only transition worth pulsing.
-///
-/// Moving between two prompts is a step inside a flow the user is already
-/// in - Move staging a ConfirmMove, or a ConfirmMove returning to Move -
-/// so alerting again is noise rather than news. Refused input still re-arms
-/// the pulse through the refusal paths.
-fn arrived_at_prompt(before: models::AppMode, after: models::AppMode) -> bool {
-    before != after && after.is_modal_prompt() && !before.is_modal_prompt()
 }
 
 fn handle_key_event(app: &mut App, key: crossterm::event::KeyEvent) -> anyhow::Result<()> {
@@ -664,50 +635,6 @@ mod tests {
             "the move source must not change under the prompt"
         );
         assert_eq!(app.mode, AppMode::Move);
-    }
-
-    #[test]
-    fn arriving_at_a_prompt_from_normal_pulses() {
-        // The accidental-`d` case: entering a prompt from outside one is
-        // exactly what the pulse is for.
-        assert!(arrived_at_prompt(AppMode::Normal, AppMode::ConfirmDelete));
-        assert!(arrived_at_prompt(AppMode::Normal, AppMode::AddFolder));
-        assert!(arrived_at_prompt(AppMode::Git, AppMode::ConfirmDelete));
-    }
-
-    #[test]
-    fn stepping_between_prompts_does_not_pulse() {
-        // Moving a folder: Normal -> Move pulses (arriving), then
-        // Move -> ConfirmMove must NOT pulse again - the user is mid-flow
-        // and put themselves there deliberately.
-        assert!(
-            !arrived_at_prompt(AppMode::Move, AppMode::ConfirmMove),
-            "staging a move must not re-alert the user"
-        );
-        // Backing out of the confirm returns to Move: also mid-flow.
-        assert!(
-            !arrived_at_prompt(AppMode::ConfirmMove, AppMode::Move),
-            "cancelling back to Move must not re-alert either"
-        );
-        // Between two y/n prompts.
-        assert!(!arrived_at_prompt(
-            AppMode::ConfirmSave,
-            AppMode::ConfirmDiscard
-        ));
-    }
-
-    #[test]
-    fn leaving_a_prompt_does_not_pulse() {
-        assert!(!arrived_at_prompt(AppMode::ConfirmDelete, AppMode::Normal));
-        assert!(!arrived_at_prompt(AppMode::ConfirmDelete, AppMode::Git));
-    }
-
-    #[test]
-    fn unrelated_mode_changes_do_not_pulse() {
-        assert!(!arrived_at_prompt(AppMode::Normal, AppMode::Normal));
-        assert!(!arrived_at_prompt(AppMode::Normal, AppMode::Search));
-        assert!(!arrived_at_prompt(AppMode::Help, AppMode::Normal));
-        assert!(!arrived_at_prompt(AppMode::Editor, AppMode::Git));
     }
 
     #[test]
