@@ -99,34 +99,160 @@ pub fn validate() -> Result<(), String> {
     overrides().map(|_| ())
 }
 
+/// One `--help` entry: the option column and its description. An explicit
+/// `\n` in the description forces a line break (used for the `e.g.`
+/// example); each part then wraps on its own.
+fn help_entries() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "-e, --entry <path>",
+            "start with a specific entry or folder selected\n\
+             e.g. mujo -e test/foo or mujo -e test"
+                .to_string(),
+        ),
+        (
+            "-g, --glyphs <mode>",
+            "icon set: nerd, bmp, ascii, auto (default: auto)".to_string(),
+        ),
+        (
+            "-c, --truecolor <mode>",
+            "24-bit color: true, false, auto (default: auto)".to_string(),
+        ),
+        (
+            "-k, --keyboard <mode>",
+            "key platform: mac, linux, auto (default: auto)".to_string(),
+        ),
+        (
+            "-t, --theme <name>",
+            format!(
+                "color theme (default: the config's theme)\n\
+                 one of: {}",
+                THEME_NAMES.join(", ")
+            ),
+        ),
+        (
+            "-p, --transparent <bool>",
+            "let the terminal background show through\n\
+             true or false (default: the config's value)"
+                .to_string(),
+        ),
+        (
+            "-o, --timeout <seconds>",
+            format!(
+                "clipboard auto-clear delay; 0 disables it\n\
+                 (default: the config's value; max {})",
+                crate::config::MAX_CLIPBOARD_TIMEOUT
+            ),
+        ),
+        (
+            "-d, --diagnose",
+            "print an environment report and exit".to_string(),
+        ),
+        ("-v, --version", "print the version and exit".to_string()),
+        ("-h, --help", "print this help and exit".to_string()),
+    ]
+}
+
+/// The closing paragraph, wrapped to the terminal like the entries.
+const USAGE_TRAILER: &str = "Every option overrides config.toml for this run \
+only; nothing is written back. Key bindings are documented inside the TUI \
+via '?'.";
+
+/// Terminal width in columns, or 80 when it cannot be determined (output
+/// redirected to a file or a pipe with no tty).
+///
+/// This exists because `--help` must wrap its own text: printing lines
+/// longer than the terminal lets the terminal wrap them itself, at column
+/// 0, which destroys the option/description column layout. The theme list
+/// is long enough to trigger that in a default-width window, and every
+/// other description does it once the window is narrow enough.
+fn output_width() -> usize {
+    crossterm::terminal::size()
+        .ok()
+        .map(|(w, _)| w as usize)
+        .filter(|w| *w > 0)
+        .unwrap_or(80)
+}
+
+/// Word-wrap `text` to at most `width` columns. A word longer than `width`
+/// is kept whole on its own line rather than split: a theme name or a path
+/// is more useful overflowing by a few columns than broken in half.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+
+    for word in text.split_whitespace() {
+        let projected = if current.is_empty() {
+            word.chars().count()
+        } else {
+            current.chars().count() + 1 + word.chars().count()
+        };
+        if current.is_empty() || projected <= width {
+            if !current.is_empty() {
+                current.push(' ');
+            }
+            current.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut current));
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// The `--help` text wrapped for `width` columns.
+///
+/// Split out from usage() so tests can drive the wrapping at chosen widths
+/// rather than depending on the width of whatever terminal runs them.
+fn usage_for_width(width: usize) -> String {
+    let entries = help_entries();
+    let option_width = entries
+        .iter()
+        .map(|(opt, _)| opt.chars().count())
+        .max()
+        .unwrap_or(0);
+    // Two leading spaces, the option column, one space, then the
+    // description. Continuation lines are indented to that same column, so
+    // a wrapped description stays under the text it continues.
+    let indent = 2 + option_width + 1;
+    let desc_width = width.saturating_sub(indent).max(1);
+
+    let mut lines: Vec<String> = vec![
+        "mujo - a TUI front end for pass".to_string(),
+        String::new(),
+        "Usage: mujo [options]".to_string(),
+    ];
+
+    for (option, description) in &entries {
+        let mut wrapped: Vec<String> = Vec::new();
+        for part in description.split('\n') {
+            wrapped.extend(wrap_words(part, desc_width));
+        }
+        let mut parts = wrapped.into_iter();
+        let first = parts.next().unwrap_or_default();
+        lines.push(format!("  {option:<option_width$} {first}"));
+        for cont in parts {
+            lines.push(format!("{:indent$}{cont}", "", indent = indent));
+        }
+    }
+
+    lines.push(String::new());
+    lines.extend(wrap_words(USAGE_TRAILER, width));
+
+    lines.join("\n")
+}
+
 /// The `--help` text. One source of truth: main prints this for `--help`
 /// and again after a validation error, so the two cannot drift.
 pub fn usage() -> String {
-    format!(
-        "\
-mujo - a TUI front end for pass
-
-Usage: mujo [options]
-  -e, --entry <path>       start with a specific entry or folder selected
-                           e.g. mujo -e test/foo  or  mujo -e test
-  -g, --glyphs <mode>      icon set: nerd, bmp, ascii, auto (default: auto)
-  -c, --truecolor <mode>   24-bit color: true, false, auto (default: auto)
-  -k, --keyboard <mode>    key platform: mac, linux, auto (default: auto)
-  -t, --theme <name>       color theme (default: the config's theme)
-                           one of: {}
-  -p, --transparent <bool> let the terminal background show through
-                           true or false (default: the config's value)
-  -o, --timeout <seconds>  clipboard auto-clear delay; 0 disables it
-                           (default: the config's value; max {})
-  -d, --diagnose           print an environment report and exit
-  -v, --version            print the version and exit
-  -h, --help               print this help and exit
-
-Every option overrides config.toml for this run only; nothing is written
-back. Key bindings are documented inside the TUI via '?'.",
-        THEME_NAMES.join(", "),
-        crate::config::MAX_CLIPBOARD_TIMEOUT,
-    )
+    usage_for_width(output_width())
 }
 
 #[cfg(test)]
@@ -237,6 +363,97 @@ mod tests {
                 "usage must document the {short} short form"
             );
         }
+    }
+
+    #[test]
+    fn usage_wraps_inside_its_own_column() {
+        // The bug this pins: the help was a static string with hardcoded
+        // indentation, so any line longer than the terminal was wrapped BY
+        // THE TERMINAL at column 0, destroying the layout. The theme list
+        // triggered it at ordinary widths, and every other description did
+        // once the terminal was narrow enough.
+        for width in [40usize, 60, 80, 100, 120, 200] {
+            let text = usage_for_width(width);
+            for line in text.lines() {
+                assert!(
+                    line.chars().count() <= width,
+                    "at {width} cols, a line is {} chars and would be wrapped by the terminal: {line:?}",
+                    line.chars().count()
+                );
+            }
+            // Continuation lines of an OPTION must sit in the description
+            // column, never at column 0 - that is what "far to the left"
+            // looked like. The trailing prose paragraph is not an option and
+            // wraps freely, so the check stops before it.
+            let entry_end = text
+                .lines()
+                .position(|l| l.starts_with("Every option"))
+                .unwrap_or_else(|| text.lines().count());
+            for line in text.lines().skip(3).take(entry_end.saturating_sub(3)) {
+                if line.is_empty() {
+                    continue;
+                }
+                assert!(
+                    line.starts_with("  "),
+                    "at {width} cols, an option line starts at column 0: {line:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn usage_keeps_every_flag_and_theme_at_every_width() {
+        // Wrapping must not drop content: a narrow terminal truncating a
+        // theme name would be worse than the misalignment.
+        for width in [40usize, 60, 80, 200] {
+            let text = usage_for_width(width);
+            let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            for name in THEME_NAMES {
+                assert!(flat.contains(name), "width {width} dropped theme {name}");
+            }
+            for flag in [
+                "-e,", "-g,", "-c,", "-k,", "-t,", "-p,", "-o,", "-d,", "-v,", "-h,",
+            ] {
+                assert!(flat.contains(flag), "width {width} dropped flag {flag}");
+            }
+        }
+    }
+
+    #[test]
+    fn usage_alignment_is_stable_across_widths() {
+        // Every description starts in the same column, at every width: that
+        // column is what the fix is for.
+        for width in [60usize, 80, 120] {
+            let text = usage_for_width(width);
+            let mut starts: Vec<usize> = Vec::new();
+            for (opt, _) in help_entries() {
+                let line = text
+                    .lines()
+                    .find(|l| l.trim_start().starts_with(opt))
+                    .unwrap_or_else(|| panic!("width {width}: no line for {opt}"));
+                // Where the description begins, after the padded option.
+                let desc_col = line[2 + opt.len()..]
+                    .find(|c: char| c != ' ')
+                    .map(|i| 2 + opt.len() + i)
+                    .unwrap_or(line.len());
+                starts.push(desc_col);
+            }
+            assert!(
+                starts.windows(2).all(|w| w[0] == w[1]),
+                "width {width}: descriptions start at inconsistent columns {starts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrap_words_keeps_long_words_whole() {
+        // A word longer than the width goes on its own line rather than
+        // being split: a theme name or path is more useful overflowing than
+        // broken in half.
+        assert_eq!(wrap_words("alpha beta", 5), vec!["alpha", "beta"]);
+        assert_eq!(wrap_words("averylongword x", 5), vec!["averylongword", "x"]);
+        assert_eq!(wrap_words("", 10), vec![""]);
+        assert_eq!(wrap_words("one", 1), vec!["one"]);
     }
 
     #[test]
