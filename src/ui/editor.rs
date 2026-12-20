@@ -206,7 +206,14 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
                 Style::default().fg(secondary)
             });
 
-        let content_height = chunks[content_idx].height.saturating_sub(2) as usize;
+        // Rows this box can show CONTENT in. The two border rows are not the
+        // only overhead: content_lines always begins with a blank line
+        // (below), which takes one inner row, so the usable count is
+        // height - 3. Using height - 2 let the cursor sit one row below the
+        // last drawn line, which made the final content line unreachable -
+        // the scroll offset advanced, but the line the cursor was on was
+        // never rendered, so the end of a long entry could not be seen.
+        let content_height = chunks[content_idx].height.saturating_sub(3) as usize;
 
         let cursor_content_line = editor.cursor_line.saturating_sub(2);
         if cursor_content_line >= editor.content_scroll_offset + content_height {
@@ -378,5 +385,88 @@ mod tests {
         // mirror: a locked Path box is greyed out on an existing entry.
         let buf = render_editor(editor_with_cursor_on(1));
         assert!(row_has_color(&buf, "Path", Color::DarkGray));
+    }
+
+    /// Rows of the rendered frame, trailing blanks trimmed.
+    fn frame_rows(buf: &ratatui::buffer::Buffer) -> Vec<String> {
+        let width = buf.area().width as usize;
+        let flat: String = buf
+            .content()
+            .iter()
+            .map(|cell| cell.symbol.chars().next().unwrap_or(' '))
+            .collect();
+        (0..flat.chars().count())
+            .step_by(width)
+            .map(|start| {
+                flat.chars()
+                    .skip(start)
+                    .take(width)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// True when `text` appears as a whole content line inside the box.
+    fn line_is_drawn(buf: &ratatui::buffer::Buffer, text: &str) -> bool {
+        frame_rows(buf)
+            .iter()
+            .any(|row| row.contains(&format!("{text} ")) || row.trim_end().ends_with(text))
+    }
+
+    #[test]
+    fn every_content_line_scrolls_into_view() {
+        // A regression guard for an off-by-one in the scroll arithmetic: the
+        // box counted height - 2 usable rows, but one inner row is taken by
+        // the blank line the renderer always emits first. The cursor was
+        // therefore allowed one row below the last drawn line, so the final
+        // lines of a long entry could never be brought on screen - scrolling
+        // appeared to stop short and the tail was unreachable.
+        //
+        // Walks the cursor down with the real Down binding, the way a user
+        // reaches the end of the content, and asserts each line renders.
+        let lines = 20;
+        let mut content = "hunter2".to_string();
+        for i in 0..lines {
+            content.push_str(&format!("\nL{i:02}"));
+        }
+
+        let mut app = crate::handlers::app_with_entries(&[]);
+        app.editor = Some(EntryEditor::from_decrypted("work/github", &content));
+        app.mode = crate::models::AppMode::Editor;
+
+        let backend = TestBackend::new(80, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        // Enter Additional Content, then walk to the bottom line.
+        for _ in 0..=lines {
+            crate::handlers::handle_editor_mode(
+                &mut app,
+                crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::Down,
+                    crossterm::event::KeyModifiers::NONE,
+                ),
+            )
+            .unwrap();
+
+            let cursor_line = app.editor.as_ref().unwrap().cursor_line;
+            let expected = format!("L{:02}", cursor_line - 2);
+            terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+            let buf = terminal.backend().buffer().clone();
+            assert!(
+                line_is_drawn(&buf, &expected),
+                "the line the cursor is on ({expected}, cursor_line {cursor_line}) must be visible"
+            );
+        }
+
+        // And the very last line specifically: the case that used to fail.
+        let last = format!("L{:02}", lines - 1);
+        terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        assert!(
+            line_is_drawn(&buf, &last),
+            "the last content line ({last}) must be reachable"
+        );
     }
 }
