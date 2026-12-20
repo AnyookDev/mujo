@@ -1,4 +1,4 @@
-use super::get_colors;
+use super::{get_colors, glyphs};
 use crate::app::App;
 use crate::models::{AppMode, DecryptedContent};
 use crate::utils::hslice;
@@ -7,6 +7,7 @@ use ratatui::{
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
+    widgets::block::{Position, Title},
     widgets::{Block, BorderType, Borders, Paragraph},
     Frame,
 };
@@ -356,6 +357,26 @@ pub(crate) fn draw_preview(f: &mut Frame, app: &mut App, area: Rect) {
             app.preview_scroll_offset = max_scroll;
         }
 
+        // "More below" marker: a right-aligned title on the bottom border,
+        // so it costs no content row and sits where the eye already reads
+        // the pane's frame. Shown only while content continues past the
+        // bottom edge - a short entry renders exactly as before - which also
+        // makes its disappearance mean "this is the end", and its return on
+        // scrolling back up mean "there is still more".
+        //
+        // Below only for now: the hidden TOTP code is the case that matters,
+        // and it is always the last line, so an "above" marker would fire on
+        // every scroll without pointing at anything the user is looking for.
+        let block = if app.preview_scroll_offset < max_scroll {
+            block.title(
+                Title::from(Line::from(format!(" {}More ", glyphs().more_below)))
+                    .alignment(Alignment::Right)
+                    .position(Position::Bottom),
+            )
+        } else {
+            block
+        };
+
         let visible_lines: Vec<Line> = lines
             .into_iter()
             .skip(app.preview_scroll_offset)
@@ -395,5 +416,144 @@ pub(crate) fn draw_preview(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             f.render_widget(block, area);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The preview pane's own rows. The frame's right column is the preview,
+    /// so taking everything from x=40 on (the 40/60 split) isolates it from
+    /// the sidebar, which has a bottom border of its own.
+    fn preview_rows(content: &str, height: u16, offset: usize) -> (Vec<String>, usize) {
+        let mut app = crate::handlers::app_with_entries(&[]);
+        app.current_content = Some(DecryptedContent::parse(content));
+        app.mode = AppMode::Normal;
+        app.preview_scroll_offset = offset;
+
+        let mut terminal = Terminal::new(TestBackend::new(100, height)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+
+        let width = buf.area().width as usize;
+        let flat: String = buf
+            .content()
+            .iter()
+            .map(|cell| cell.symbol.chars().next().unwrap_or(' '))
+            .collect();
+        let rows: Vec<String> = (0..flat.chars().count())
+            .step_by(width)
+            .map(|start| {
+                flat.chars()
+                    .skip(start + 40)
+                    .take(width - 40)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect();
+
+        (rows, app.preview_scroll_offset)
+    }
+
+    /// The preview's bottom border row, which is where the marker lives.
+    fn bottom_border(rows: &[String]) -> String {
+        rows.iter()
+            .find(|r| r.starts_with('└'))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn entry(fields: usize, with_totp: bool) -> String {
+        let mut lines = vec!["hunter2".to_string()];
+        for i in 0..fields {
+            lines.push(format!("field{i:02}: value{i:02}"));
+        }
+        if with_totp {
+            lines.push("totp: JBSWY3DPEHPK3PXP".to_string());
+        }
+        lines.join("\n")
+    }
+
+    #[test]
+    fn more_marker_appears_only_when_content_overflows() {
+        // A short entry fits, so nothing is hidden and the marker must not
+        // appear: the pane should look exactly as it did before the marker
+        // existed, rather than advertising content that is not there.
+        let (rows, _) = preview_rows(&entry(3, true), 30, 0);
+        assert!(
+            !bottom_border(&rows).contains("More"),
+            "no marker when the content fits: {:?}",
+            bottom_border(&rows)
+        );
+
+        // A long entry overflows, so there is something below.
+        let (rows, _) = preview_rows(&entry(40, true), 20, 0);
+        assert!(
+            bottom_border(&rows).contains("More"),
+            "an overflowing entry must say there is more below: {:?}",
+            bottom_border(&rows)
+        );
+    }
+
+    #[test]
+    fn more_marker_clears_at_the_end_and_returns_on_scrolling_back() {
+        // The marker's disappearance is what tells the user they have
+        // reached the bottom - which matters because the TOTP code is the
+        // last line, so "no marker" is the signal that the code is on
+        // screen. It must come back when they scroll up again, or the
+        // signal would be one-way.
+        let content = entry(40, true);
+
+        let (rows, clamped) = preview_rows(&content, 20, 9999);
+        assert!(
+            !bottom_border(&rows).contains("More"),
+            "at the bottom there is nothing below: {:?}",
+            bottom_border(&rows)
+        );
+        assert!(
+            rows.iter().any(|r| r.contains("TOTP:")),
+            "the last line is the TOTP code, and it must be on screen here"
+        );
+
+        // One row above the end: there is something below again.
+        let (rows, offset) = preview_rows(&content, 20, clamped.saturating_sub(1));
+        assert!(
+            bottom_border(&rows).contains("More"),
+            "scrolling up must bring the marker back (offset {offset}): {:?}",
+            bottom_border(&rows)
+        );
+    }
+
+    #[test]
+    fn more_marker_marks_the_hidden_totp_code() {
+        // The case that motivated the marker: on a short terminal a long
+        // entry hides its TOTP code below the fold, and the user has no way
+        // to know it is there. The marker is the affordance that says so.
+        let content = entry(40, true);
+
+        let (rows, _) = preview_rows(&content, 20, 0);
+        assert!(
+            !rows.iter().any(|r| r.contains("TOTP:")),
+            "the code is below the fold on this terminal"
+        );
+        assert!(
+            bottom_border(&rows).contains("More"),
+            "so the marker must be showing, pointing at it: {:?}",
+            bottom_border(&rows)
+        );
+    }
+
+    #[test]
+    fn more_marker_uses_the_ascii_glyph_in_that_tier() {
+        // The marker is drawn from the active glyph tier like every other
+        // decoration, so a terminal that cannot render U+2193 gets a plain
+        // "v" rather than a missing-glyph box.
+        assert_eq!(crate::ui::GLYPHS_ASCII.more_below, "v ");
+        assert_eq!(crate::ui::GLYPHS_NERD.more_below, "\u{2193} ");
+        assert_eq!(crate::ui::GLYPHS_BMP.more_below, "\u{2193} ");
     }
 }

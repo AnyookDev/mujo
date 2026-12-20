@@ -6,6 +6,11 @@ pub struct Glyphs {
     pub cap_right: &'static str,
     pub tri_closed: &'static str,
     pub tri_open: &'static str,
+    /// Down marker for the "more content below" border title that the
+    /// Preview pane and the editor's Additional Content box both show.
+    /// Trailing space included, like the triangle glyphs above, so the
+    /// caller can interpolate it without adding one.
+    pub more_below: &'static str,
     /// True when the cap cell should be painted entirely in the accent
     /// colour instead of relying on the glyph. The bmp tier's half-block
     /// caps are inset from the cell edge and shorter than the line box in
@@ -23,6 +28,7 @@ pub const GLYPHS_NERD: Glyphs = Glyphs {
     cap_right: "\u{e0b4}",
     tri_closed: "\u{25be} ",
     tri_open: "\u{25b8} ",
+    more_below: "\u{2193} ",
     cap_fills_cell: false,
 };
 pub const GLYPHS_BMP: Glyphs = Glyphs {
@@ -30,6 +36,7 @@ pub const GLYPHS_BMP: Glyphs = Glyphs {
     cap_right: "\u{258c}",
     tri_closed: "\u{25be} ",
     tri_open: "\u{25b8} ",
+    more_below: "\u{2193} ",
     cap_fills_cell: true,
 };
 pub const GLYPHS_ASCII: Glyphs = Glyphs {
@@ -37,6 +44,7 @@ pub const GLYPHS_ASCII: Glyphs = Glyphs {
     cap_right: "]",
     tri_closed: "v ",
     tri_open: "> ",
+    more_below: "v ",
     cap_fills_cell: false,
 };
 

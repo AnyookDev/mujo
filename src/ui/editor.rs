@@ -1,15 +1,86 @@
 use super::get_colors;
+use super::glyphs;
 use super::hints::chord_pair;
 use crate::app::App;
 use crate::keys::{self, Action};
+use crate::models::EntryEditor;
 use crate::utils::hslice;
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
+    widgets::block::{Position, Title},
     widgets::{Block, Borders, Paragraph},
     Frame,
 };
+
+/// The editor pane's rect within the frame: the right column, above the
+/// status bar. Shared so the draw path and the handlers that take a raw
+/// mouse/key position agree on where the pane is.
+pub(crate) fn editor_pane_rect(size: Rect) -> Rect {
+    let main_chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(5), Constraint::Max(2)])
+        .split(size);
+    let main_panes = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
+        .split(main_chunks[0]);
+    main_panes[1]
+}
+
+/// The editor's vertical chunks inside its pane. The single source of truth
+/// for this layout: the draw path, the mouse handlers and the key handler's
+/// content-box gate all need to agree on where the Additional Content box
+/// is and how tall it is, and three hand-copied splits would drift.
+///
+/// Chunk indices:
+///   new:      0=spacer 1=path 2=password 3=generation 4=content
+///   existing: 0=spacer 1=path 2=note    3=password 4=generation 5=content
+pub(crate) fn editor_chunks(editor: &EntryEditor, pane: Rect) -> Vec<Rect> {
+    let inner = Block::default().borders(Borders::ALL).inner(pane);
+    let constraints: Vec<Constraint> = if editor.is_new {
+        vec![
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Length(3),
+            Constraint::Length(4),
+            Constraint::Min(0),
+        ]
+    } else {
+        vec![
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Length(3),
+            Constraint::Length(3),
+            Constraint::Length(4),
+            Constraint::Min(0),
+        ]
+    };
+    Layout::default()
+        .direction(Direction::Vertical)
+        .constraints(constraints)
+        .split(inner)
+        .to_vec()
+}
+
+/// Index of the Additional Content chunk in editor_chunks.
+pub(crate) fn content_chunk_idx(editor: &EntryEditor) -> usize {
+    if editor.is_new {
+        4
+    } else {
+        5
+    }
+}
+
+/// Content rows the Additional Content box can actually draw. The box is
+/// height - 3: two border rows plus the blank line the renderer always
+/// emits first. Zero means the box cannot show a single line of content -
+/// either squeezed to its borders on a short terminal, or gone entirely.
+pub(crate) fn content_box_rows(editor: &EntryEditor, pane: Rect) -> usize {
+    let chunks = editor_chunks(editor, pane);
+    chunks[content_chunk_idx(editor)].height.saturating_sub(3) as usize
+}
 
 pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
     let (primary, secondary, text, _) = get_colors(app);
@@ -26,44 +97,20 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
             .borders(Borders::ALL)
             .border_style(Style::default().fg(secondary));
 
-        let inner = block.inner(area);
         f.render_widget(block, area);
 
         // A 1-line spacer at the top matches the Preview pane's white space
         // below the pane title. The password generation controls sit between
         // the Password and Additional Content fields, with a blank line
-        // above and below them. Chunk indices:
-        //   new:      0=spacer 1=path 2=password 3=generation 4=content
-        //   existing: 0=spacer 1=path 2=note    3=password 4=generation 5=content
-        let chunks = if editor.is_new {
-            Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Length(1),
-                    Constraint::Length(3),
-                    Constraint::Length(3),
-                    Constraint::Length(4),
-                    Constraint::Min(0),
-                ])
-                .split(inner)
-        } else {
-            Layout::default()
-                .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Length(1),
-                    Constraint::Length(3),
-                    Constraint::Length(3),
-                    Constraint::Length(3),
-                    Constraint::Length(4),
-                    Constraint::Min(0),
-                ])
-                .split(inner)
-        };
+        // above and below them. See editor_chunks for the layout, which the
+        // mouse and key handlers share so all three agree on the box's
+        // position and height.
+        let chunks = editor_chunks(editor, area);
 
         let path_idx = 1;
         let password_idx = if editor.is_new { 2 } else { 3 };
         let gen_idx = if editor.is_new { 3 } else { 4 };
-        let content_idx = if editor.is_new { 4 } else { 5 };
+        let content_idx = content_chunk_idx(editor);
 
         let is_path_active = editor.cursor_line == 0;
         let is_path_editable = editor.is_new;
@@ -206,14 +253,19 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
                 Style::default().fg(secondary)
             });
 
-        // Rows this box can show CONTENT in. The two border rows are not the
-        // only overhead: content_lines always begins with a blank line
-        // (below), which takes one inner row, so the usable count is
-        // height - 3. Using height - 2 let the cursor sit one row below the
-        // last drawn line, which made the final content line unreachable -
-        // the scroll offset advanced, but the line the cursor was on was
-        // never rendered, so the end of a long entry could not be seen.
-        let content_height = chunks[content_idx].height.saturating_sub(3) as usize;
+        // Rows this box can show CONTENT in. See content_box_rows: the two
+        // border rows are not the only overhead, because content_lines
+        // always begins with a blank line (below), which takes one inner
+        // row. Using height - 2 let the cursor sit one row below the last
+        // drawn line, which made the final content line unreachable - the
+        // scroll offset advanced, but the line the cursor was on was never
+        // rendered, so the end of a long entry could not be seen.
+        let content_height = content_box_rows(editor, area);
+        // Record the measured height for the key handler, which has no
+        // terminal size of its own and must refuse input this box cannot
+        // draw. Written every frame, so a resize is picked up on the next
+        // draw - the same arrangement as draw_help's help_body_height.
+        app.editor_content_rows = Some(content_height);
 
         let cursor_content_line = editor.cursor_line.saturating_sub(2);
         if cursor_content_line >= editor.content_scroll_offset + content_height {
@@ -259,6 +311,26 @@ pub(crate) fn draw_editor(f: &mut Frame, app: &mut App, area: Rect) {
             }
         }
 
+        // "More below" marker, matching the Preview pane's: a right-aligned
+        // title on the bottom border, so it costs no content row. Shown only
+        // while content continues past the bottom edge, so a short entry
+        // renders exactly as before and the marker's disappearance means
+        // "this is the end".
+        //
+        // The editor needs this as much as the preview does: on a terminal
+        // around 22 rows the box is only a few lines tall, so a long entry
+        // hides most of itself with nothing to say so.
+        let content_total = editor.content.lines().count().saturating_sub(1);
+        let content_box = if editor.content_scroll_offset + content_height < content_total {
+            content_box.title(
+                Title::from(Line::from(format!(" {}More ", glyphs().more_below)))
+                    .alignment(Alignment::Right)
+                    .position(Position::Bottom),
+            )
+        } else {
+            content_box
+        };
+
         let content_para = Paragraph::new(Text::from(content_lines)).block(content_box);
         f.render_widget(content_para, chunks[content_idx]);
 
@@ -303,11 +375,22 @@ mod tests {
     /// greyed-out generation controls can be asserted on what the user
     /// actually sees rather than on the style-building code.
     fn render_editor(editor: EntryEditor) -> ratatui::buffer::Buffer {
+        render_editor_sized(editor, 80, 30)
+    }
+
+    /// As render_editor, with an explicit frame size. The Additional
+    /// Content box's height is driven by the terminal height, so tests that
+    /// care about the box being cramped need to choose it.
+    fn render_editor_sized(
+        editor: EntryEditor,
+        width: u16,
+        height: u16,
+    ) -> ratatui::buffer::Buffer {
         let mut app = crate::handlers::app_with_entries(&[]);
         app.editor = Some(editor);
         app.mode = crate::models::AppMode::Editor;
 
-        let backend = TestBackend::new(80, 30);
+        let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
         terminal.backend().buffer().clone()
@@ -467,6 +550,70 @@ mod tests {
         assert!(
             line_is_drawn(&buf, &last),
             "the last content line ({last}) must be reachable"
+        );
+    }
+
+    /// The Additional Content box's bottom border row, which is where the
+    /// "more below" marker lives.
+    fn content_bottom_border(buf: &ratatui::buffer::Buffer) -> String {
+        let rows = frame_rows(buf);
+        match rows.iter().position(|r| r.contains("Additional Content")) {
+            Some(title) => rows[title..]
+                .iter()
+                .find(|r| r.contains('└'))
+                .cloned()
+                .unwrap_or_default(),
+            None => String::new(),
+        }
+    }
+
+    fn entry_with_fields(n: usize) -> EntryEditor {
+        let mut content = "hunter2".to_string();
+        for i in 0..n {
+            content.push_str(&format!("\nfield{i:02}: v{i:02}"));
+        }
+        EntryEditor::from_decrypted("work/github", &content)
+    }
+
+    #[test]
+    fn content_box_marks_more_below_only_when_it_overflows() {
+        // The marker's whole job is to say the box is hiding something, so
+        // it must not appear on an entry that fits - and it matters most in
+        // the cramped case, where the box is only a few rows tall.
+        let buf = render_editor_sized(entry_with_fields(2), 80, 30);
+        assert!(
+            !content_bottom_border(&buf).contains("More"),
+            "a short entry fits, so nothing is hidden: {:?}",
+            content_bottom_border(&buf)
+        );
+
+        let buf = render_editor_sized(entry_with_fields(40), 80, 24);
+        assert!(
+            content_bottom_border(&buf).contains("More"),
+            "a long entry in a cramped box must say there is more: {:?}",
+            content_bottom_border(&buf)
+        );
+    }
+
+    #[test]
+    fn content_box_marks_more_below_in_both_flows() {
+        // Editor:Edit and Editor:New stack their chunks differently, so the
+        // box's height differs between them by three rows. The marker must
+        // track the real height in both rather than a hardcoded threshold.
+        let content = entry_with_fields(40);
+        let edit = render_editor_sized(content.clone(), 80, 24);
+        assert!(
+            content_bottom_border(&edit).contains("More"),
+            "Editor:Edit must mark the overflow"
+        );
+
+        let mut new = EntryEditor::new("");
+        new.path = "work/new".to_string();
+        new.content = content.to_content();
+        let new = render_editor_sized(new, 80, 22);
+        assert!(
+            content_bottom_border(&new).contains("More"),
+            "Editor:New must mark the overflow at its own (lower) threshold"
         );
     }
 }

@@ -80,6 +80,22 @@ pub struct App {
     /// Visible body height of the help view, recorded by draw_help on each
     /// frame so PgUp/PgDn can scroll by a page. 0 until the first draw.
     pub help_body_height: usize,
+    /// Content rows the editor's Additional Content box can draw, recorded
+    /// by draw_editor on each frame so handle_editor_mode can refuse input
+    /// the box has nowhere to show.
+    ///
+    /// None until the first draw, Some(0) when the box is squeezed to its
+    /// borders or absent on a short terminal. The distinction matters: 0 is
+    /// a real measurement that must refuse input, whereas "not measured
+    /// yet" must not - otherwise the very first keypress of a session would
+    /// be refused on the strength of a default.
+    ///
+    /// The key handler has no terminal size of its own, so this is how the
+    /// measured height reaches it - the same arrangement as
+    /// help_body_height. Refusing matters because text typed into a box
+    /// that cannot draw it still reaches to_content(), and so would be
+    /// saved without the user ever having seen it.
+    pub editor_content_rows: Option<usize>,
     /// Mode to restore when the help view closes. Recorded by
     /// handlers::open_help, so help can be opened from (and return to)
     /// any mode - from the Editor that lands back in the editor with the
@@ -199,6 +215,7 @@ impl App {
             git_h_scroll: 0,
             help_scroll_offset: 0,
             help_body_height: 0,
+            editor_content_rows: None,
             help_return_mode: AppMode::Normal,
             entry_to_delete: None,
             pending_pull: false,

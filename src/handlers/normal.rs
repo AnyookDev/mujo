@@ -467,6 +467,7 @@ pub(crate) mod tests {
             git_h_scroll: 0,
             help_scroll_offset: 0,
             help_body_height: 0,
+            editor_content_rows: None,
             help_return_mode: AppMode::Normal,
             entry_to_delete: None,
             pending_pull: false,
