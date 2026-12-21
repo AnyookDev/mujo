@@ -386,6 +386,23 @@ fn handle_mouse_event(
                     }
                 }
             } else if rect_contains(preview_area, x, y) && app.current_content.is_some() {
+                // Maps a screen row to a content index by a FIXED offset:
+                // one screen row per content line, with 1 row for the leading
+                // blank and 1 for the "pwd:" line, hence - 2.
+                //
+                // That invariant does not hold once the renderer injects
+                // rows into its line vector, and draw_preview already does
+                // exactly that for the QR block (see the qr_block handling
+                // there): with the QR shown, clicking a line resolves to the
+                // wrong index, and the same index feeds Ctrl+C via
+                // preview_selected_line, so the wrong line is copied too.
+                //
+                // It is unreachable today only because show_qr forces a
+                // fullscreen layout in Normal mode, and no other mode holds
+                // show_qr while reaching this handler. Anything that adds
+                // another row injection here, or makes the QR reachable from
+                // this path, must replace this offset with a real
+                // screen-row -> content-index map.
                 let relative_y = y.saturating_sub(preview_area.y + 1) as usize;
                 let display_line = relative_y + app.preview_scroll_offset;
                 if display_line == 1 {
