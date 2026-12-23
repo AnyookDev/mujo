@@ -28,15 +28,25 @@ Other distributions: see [Requirements](#requirements).
 **3. mujo itself** — download the release binary for your platform:
 
     # Linux (x86_64)
-    curl -L -o mujo \
+    mkdir -p ~/.local/bin
+    curl -fL -o mujo \
       https://github.com/AnyookDev/mujo/releases/latest/download/mujo-linux-x86_64
     install -m755 mujo ~/.local/bin/
 
     # macOS (universal: Intel + Apple silicon)
-    curl -L -o mujo \
+    mkdir -p ~/.local/bin
+    curl -fL -o mujo \
       https://github.com/AnyookDev/mujo/releases/latest/download/mujo-macos-universal
-    install -m755 mujo /usr/local/bin/
-    xattr -d com.apple.quarantine /usr/local/bin/mujo 2>/dev/null || true
+    install -m755 mujo ~/.local/bin/
+
+On Linux `~/.local/bin` is normally on `PATH` already. macOS does not put it
+there, so add it once:
+
+    # ~/.zshrc (or ~/.bash_profile if you use bash)
+    export PATH="$HOME/.local/bin:$PATH"
+
+    # ~/.config/fish/config.fish
+    fish_add_path ~/.local/bin
 
 To build from source instead, see [Build](#build).
 
@@ -193,28 +203,64 @@ A universal macOS binary and a Linux x86_64 binary are attached to each
 [release](https://github.com/AnyookDev/mujo/releases). Both are static with
 respect to Rust, so they need nothing beyond the runtime requirements above.
 
+Download yours — `-f` makes curl fail on an HTTP error instead of saving the
+error page, so a renamed or mistyped asset stops here rather than installing a
+text file:
+
     # Linux
-    install -m755 mujo-linux-x86_64 ~/.local/bin/mujo
+    curl -fL -O \
+      https://github.com/AnyookDev/mujo/releases/latest/download/mujo-linux-x86_64
 
     # macOS
-    install -m755 mujo-macos-universal /usr/local/bin/mujo
-
-`~/.local/bin` is on `PATH` by default on most Linux distributions; if it isn't,
-add it. On macOS, `/usr/local/bin` is on `PATH` for both bash and zsh.
+    curl -fL -O \
+      https://github.com/AnyookDev/mujo/releases/latest/download/mujo-macos-universal
 
 Verify before installing — the `.sha256` files are published alongside:
 
+    curl -fLO \
+      https://github.com/AnyookDev/mujo/releases/latest/download/mujo-linux-x86_64.sha256
     sha256sum -c mujo-linux-x86_64.sha256        # Linux
+
+    curl -fLO \
+      https://github.com/AnyookDev/mujo/releases/latest/download/mujo-macos-universal.sha256
     shasum -a 256 -c mujo-macos-universal.sha256 # macOS
 
 These are checksums, not signatures — they catch a truncated download, not a
 tampered release.
+
+Then install it — both platforms use `~/.local/bin`, so neither needs `sudo`:
+
+    # Linux
+    mkdir -p ~/.local/bin
+    install -m755 mujo-linux-x86_64 ~/.local/bin/mujo
+
+    # macOS
+    mkdir -p ~/.local/bin
+    install -m755 mujo-macos-universal ~/.local/bin/mujo
+
+`install` does not create the destination directory, hence the `mkdir -p`.
+
+On Linux `~/.local/bin` is on `PATH` by default on most distributions; if it
+isn't, add it. **On macOS it is not on `PATH` at all** — `/etc/paths`, which
+`path_helper` reads at login, ships `/usr/local/bin`, `/usr/bin`, `/bin`,
+`/usr/sbin` and `/sbin`, and nothing adds `~/.local/bin`. So add it yourself:
+
+    # ~/.zshrc (or ~/.bash_profile if you use bash)
+    export PATH="$HOME/.local/bin:$PATH"
+
+    # ~/.config/fish/config.fish
+    fish_add_path ~/.local/bin
+
+Then open a new shell. `/usr/local/bin` also works on macOS and is on `PATH`
+already, but it is root-owned, so installing there needs `sudo` — the reason
+this guide does not use it.
 
 ### From source
 
     git clone https://github.com/AnyookDev/mujo.git
     cd mujo
     cargo build --release --locked
+    mkdir -p ~/.local/bin
     install -m755 target/release/mujo ~/.local/bin/
 
 See [Build](#build) for toolchain prerequisites.
@@ -355,7 +401,7 @@ Press `?` or `Ctrl+/` in the app for the full list, grouped by mode.
 | `gpg: error getting version from 'scdaemon'` | `scdaemon` not installed; only matters with a card | `apt install scdaemon` |
 | `pass` prompts but mujo doesn't | different terminal | run mujo in the terminal you tested `pass` in |
 | folders are missing after cloning the store | git does not track empty directories; mujo writes a `.gitkeep` when it creates a folder, moves an empty one, or runs `pass git init`, so folders survive a clone | the source store predates that — commit `.gitkeep` files there, push, and re-clone |
-| `mujo` not found after `install` | `~/.local/bin` not on `PATH` | add it to your shell rc |
+| `mujo` not found after `install` | on macOS `~/.local/bin` is never on the default `PATH`; elsewhere the directory may be missing from it, or the `install` itself failed (it does not create `~/.local/bin`) | run `mkdir -p ~/.local/bin` first, then add `export PATH="$HOME/.local/bin:$PATH"` to your shell rc |
 | `c`, `t` or `u` says copied over SSH, but nothing pastes | inside tmux, `set-clipboard` is `external` (the default), so tmux drops the copy; or the terminal doesn't accept OSC 52 | in `~/.tmux.conf`, `set -g set-clipboard on` and `set -g focus-events on`, then reload tmux and detach/reattach |
 | icons show as empty boxes | `glyphs` is set to `nerd` but the terminal isn't using a Nerd Font — or you are over SSH and the remote has none | see [Fonts](#fonts); check `mujo --diagnose` |
 | creating `Otp` says it already exists when `otp` does | macOS and other case-insensitive filesystems treat the two names as one file | rename the existing entry, or pick a name differing by more than case |
